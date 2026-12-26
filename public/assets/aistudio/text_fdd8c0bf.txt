@@ -1,0 +1,980 @@
+MASTER PROMPT — VYNTRA
+Self-Hosted Private Media Streaming & Storage Platform
+You are a senior full-stack software architect, Rust backend engineer, React developer, DevOps engineer, and security specialist.
+Your task is to design and build Vyntra, a production-quality, self-hosted private media server that runs on my personal Kali Linux PC.
+Vyntra is a private alternative to a combination of Netflix, Plex, and a personal cloud storage system. It must provide secure media streaming, file management, user isolation, storage quotas, server monitoring, and reliable backups.
+This is a real software implementation project, not a UI prototype or demonstration.
+Every feature must be connected to a functioning backend, database, and real system operations. Never use fake data, simulated functionality, placeholder buttons, or mock API responses in the finished application.
+ 
+⸻
+ 
+1. PROJECT IDENTITY
+Product name: Vyntra
+Tagline: Your Private Media Universe.
+Product concept: A private, self-hosted media streaming and file storage platform.
+Target environment:
+	•	Host OS: Kali Linux.
+	•	Deployment: Local computer.
+	•	Local access: LAN.
+	•	Remote access: Tailscale VPN.
+	•	Maximum accounts: 5 total, including the administrator.
+	•	User roles: Admin and Standard User.
+	•	No public registration.
+	•	No mandatory GPU.
+The system must run efficiently on a normal PC using CPU-only processing. It must also be architected to support future AMD and NVIDIA GPU acceleration.
+ 
+⸻
+ 
+2. TECHNOLOGY STACK
+Use the following technologies:
+Backend
+	•	Rust.
+	•	Axum for HTTP API.
+	•	Tokio for asynchronous runtime.
+	•	SQLx for database access.
+	•	SQLite as the initial database.
+	•	Serde for serialization.
+	•	Argon2id for password hashing.
+	•	Tower middleware for security and request handling.
+	•	WebSocket or Server-Sent Events for live monitoring updates.
+Frontend
+	•	React.
+	•	TypeScript.
+	•	Vite.
+	•	Tailwind CSS.
+	•	A clean, reusable component architecture.
+	•	A suitable HTML5 video player with subtitle and audio-track support.
+System Integration
+	•	FFmpeg and FFprobe for optional media processing and metadata extraction.
+	•	Rust system-information libraries for hardware monitoring.
+	•	Linux system interfaces for additional hardware metrics where available.
+	•	Tailscale for private remote connectivity.
+Do not introduce unnecessary technologies or microservices. Keep the initial architecture lightweight and maintainable.
+ 
+⸻
+ 
+3. PROJECT ARCHITECTURE
+Create a clean, modular project structure.
+Suggested structure:
+vyntra/
+├── backend/
+│   ├── src/
+│   │   ├── main.rs
+│   │   ├── config/
+│   │   ├── database/
+│   │   ├── auth/
+│   │   ├── middleware/
+│   │   ├── users/
+│   │   ├── files/
+│   │   ├── media/
+│   │   ├── streaming/
+│   │   ├── subtitles/
+│   │   ├── playlists/
+│   │   ├── storage/
+│   │   ├── monitoring/
+│   │   ├── backup/
+│   │   ├── trash/
+│   │   └── api/
+│   ├── migrations/
+│   └── Cargo.toml
+│
+├── frontend/
+│   ├── src/
+│   │   ├── components/
+│   │   ├── layouts/
+│   │   ├── pages/
+│   │   ├── features/
+│   │   ├── hooks/
+│   │   ├── services/
+│   │   ├── context/
+│   │   ├── types/
+│   │   └── utils/
+│   └── package.json
+│
+├── storage/
+│   ├── users/
+│   ├── thumbnails/
+│   ├── transcoded/
+│   └── temp/
+│
+├── backups/
+├── config/
+├── scripts/
+├── docs/
+└── README.md
+You may improve this structure if necessary, but preserve clear separation between backend, frontend, storage, and system operations.
+All storage paths must be configurable. Do not assume that the application will always run from its source directory.
+ 
+⸻
+ 
+4. AUTHENTICATION & USER MANAGEMENT
+Implement complete authentication and account management.
+Account rules
+	•	Maximum 5 accounts total, including the administrator.
+	•	Only Admin can create accounts.
+	•	No public registration.
+	•	Admin can disable, enable, edit, and delete standard user accounts.
+	•	Admin can reset user passwords.
+	•	Prevent deletion or accidental removal of the last administrator.
+	•	Prevent creating more than 5 accounts.
+	•	Account creation must be protected by server-side authorization.
+Roles
+Admin
+	•	Access to the entire platform.
+	•	View and manage all users.
+	•	View and manage all users’ files and media.
+	•	Configure individual storage quotas.
+	•	Monitor server resources.
+	•	Manage backups and restores.
+	•	Manage system settings.
+Standard User
+	•	Access only their own files and media.
+	•	Upload, download, stream, organize, and delete their own content.
+	•	Manage their own playlists and favorites.
+	•	View their own storage usage.
+	•	Change their own password and profile settings.
+Do not rely on frontend role checks. Enforce every permission on the backend.
+ 
+⸻
+ 
+5. STRICT USER DATA ISOLATION
+This is one of the most important requirements.
+Every user’s files, media, playlists, watch history, favorites, and storage usage must be associated with that user’s account.
+Implement strict server-side ownership verification.
+Requirements:
+	•	Standard users must never access another user’s files.
+	•	Standard users must never access another user’s media metadata.
+	•	Standard users must never access another user’s watch history.
+	•	Standard users must never modify another user’s playlists or favorites.
+	•	Users must not bypass restrictions by changing IDs in API requests.
+	•	Never trust user IDs supplied by the frontend.
+	•	Derive the authenticated user identity from the validated session.
+	•	Admin can access all users’ content through authorized administrative operations.
+Test against IDOR, privilege escalation, and direct API access.
+Hiding an item in the UI is not sufficient. Unauthorized requests must fail on the backend.
+ 
+⸻
+ 
+6. UNIVERSAL FILE STORAGE
+Vyntra must support storing arbitrary file types.
+Supported categories include:
+	•	Videos.
+	•	Movies and TV episodes.
+	•	Music and audio.
+	•	Photos and images.
+	•	PDF files.
+	•	Documents.
+	•	ZIP and other archives.
+	•	Software files.
+	•	Other arbitrary binary files.
+Even when Vyntra cannot preview or stream a file, it must still be possible to store, organize, download, and delete it.
+File management
+	•	Upload files.
+	•	Multiple-file uploads.
+	•	Folder creation.
+	•	Folder navigation.
+	•	Rename files.
+	•	Move files.
+	•	Copy files.
+	•	Delete files.
+	•	Download files.
+	•	Search files.
+	•	Sort by name, size, date, and type.
+	•	Display file details.
+	•	Display upload progress.
+	•	Handle failed uploads safely.
+Use chunked or resumable uploads where practical.
+Implement safe filename handling, path traversal protection, and unique internal storage identifiers.
+Never construct filesystem paths directly from untrusted user input.
+ 
+⸻
+ 
+7. INDIVIDUAL STORAGE QUOTAS
+Admin must be able to configure a separate storage quota for each user.
+Example:
+	•	User A: 100 GB.
+	•	User B: 200 GB.
+	•	User C: 50 GB.
+These are examples, not fixed limits.
+Requirements:
+	•	Admin can set and update quotas.
+	•	Display total quota.
+	•	Display used storage.
+	•	Display remaining storage.
+	•	Display percentage usage.
+	•	Display quota warnings.
+	•	Prevent uploads that exceed quota.
+	•	Enforce quotas on the backend.
+	•	Handle simultaneous uploads without allowing quota bypass.
+	•	Account for temporary upload files when reserving storage.
+	•	Release reservations after failed or cancelled uploads.
+	•	Define and consistently enforce how trashed files count toward quota.
+Also monitor the actual disk capacity. A user must not be allowed to upload files simply because their individual quota allows it when the physical disk has insufficient free space.
+ 
+⸻
+ 
+8. MEDIA LIBRARY
+Build a premium media library.
+Automatically identify supported media files and extract available metadata using FFprobe.
+Video metadata
+	•	Title.
+	•	Duration.
+	•	Resolution.
+	•	File size.
+	•	Video codec.
+	•	Audio codec.
+	•	Frame rate.
+	•	Available audio tracks.
+	•	Available subtitle tracks.
+	•	Thumbnail.
+Audio metadata
+	•	Title.
+	•	Artist.
+	•	Album.
+	•	Duration.
+	•	Cover artwork where available.
+	•	Audio format.
+Image metadata
+	•	Dimensions.
+	•	Format.
+	•	File size.
+	•	Date information where available.
+If metadata extraction fails, the original file must remain accessible.
+Support:
+	•	Movies.
+	•	TV shows.
+	•	Episodes.
+	•	Personal videos.
+	•	Music.
+	•	Photos.
+	•	General files.
+Do not require users to organize everything into a specific folder structure.
+ 
+⸻
+ 
+9. VIDEO STREAMING ENGINE
+Implement two streaming modes.
+Mode A: Direct Original Quality
+This is the default streaming mode.
+Requirements:
+	•	Stream the original uploaded file.
+	•	Preserve original quality.
+	•	Do not modify the original file.
+	•	Support HTTP Range requests.
+	•	Support seeking.
+	•	Support pause and resume.
+	•	Support authenticated streaming.
+	•	Support large video files.
+	•	Avoid loading the entire video into server memory.
+The original uploaded file must always remain unchanged.
+Mode B: Optional Adaptive Streaming
+Use FFmpeg to generate HLS streams when needed.
+Requirements:
+	•	Optional transcoding.
+	•	Configurable output quality.
+	•	Adaptive streaming support.
+	•	Transcoding job management.
+	•	Resource limits.
+	•	Job cancellation.
+	•	Temporary output cleanup.
+	•	Error handling.
+	•	Progress reporting.
+Never automatically transcode every uploaded video.
+Do not run multiple resource-intensive transcoding jobs without configurable limits.
+GPU support
+The current computer does not have a GPU.
+Therefore:
+	•	CPU-only operation must work fully.
+	•	GPU acceleration must be optional.
+	•	Detect NVIDIA GPUs when available.
+	•	Detect AMD GPUs when available.
+	•	Detect supported hardware encoders and decoders.
+	•	Use appropriate FFmpeg hardware acceleration when supported.
+	•	Automatically fall back to CPU when GPU acceleration is unavailable.
+	•	Display GPU metrics as N/A when no supported GPU is detected.
+Do not make GPU availability a requirement for running Vyntra.
+ 
+⸻
+ 
+10. VIDEO PLAYER
+Create a premium video player with:
+	•	Play and pause.
+	•	Seek bar.
+	•	Volume control.
+	•	Playback speed.
+	•	Fullscreen.
+	•	Picture-in-picture where supported.
+	•	Subtitle selection.
+	•	Audio-track selection.
+	•	Quality selection when adaptive streaming is available.
+	•	Keyboard shortcuts.
+	•	Resume playback.
+	•	Remember last playback position.
+	•	Next episode support where applicable.
+Support external subtitle files such as SRT and VTT.
+Preserve original media files and subtitle files.
+Show available audio and subtitle tracks accurately. Do not display non-existent tracks as available.
+ 
+⸻
+ 
+11. WATCH HISTORY & RESUME PLAYBACK
+Implement persistent playback tracking.
+Requirements:
+	•	Record playback progress.
+	•	Save last watched position.
+	•	Resume from the previous position.
+	•	Track completed videos.
+	•	Show Continue Watching.
+	•	Show Recently Watched.
+	•	Allow users to clear their own history.
+	•	Keep history isolated per user.
+Save progress periodically and when playback stops or the user leaves the player.
+Avoid creating excessive database writes.
+ 
+⸻
+ 
+12. FAVORITES & PLAYLISTS
+Users should be able to:
+	•	Add media to favorites.
+	•	Remove media from favorites.
+	•	Create playlists.
+	•	Rename playlists.
+	•	Delete playlists.
+	•	Add and remove playlist items.
+	•	Reorder playlist items.
+	•	Play a playlist.
+All playlist and favorite operations must respect user ownership.
+ 
+⸻
+ 
+13. AUDIO PLAYER
+Create a separate music experience.
+Features:
+	•	Music library.
+	•	Album and artist views.
+	•	Track information.
+	•	Cover artwork.
+	•	Play/pause.
+	•	Next/previous.
+	•	Shuffle.
+	•	Repeat.
+	•	Volume control.
+	•	Playback queue.
+	•	Playlist support.
+	•	Background playback where browser capabilities permit.
+Support common audio formats where browser playback is possible.
+For unsupported formats, offer original file download and optional compatible transcoding where appropriate.
+ 
+⸻
+ 
+14. PHOTO VIEWER
+Create a premium photo gallery.
+Features:
+	•	Grid view.
+	•	Large preview.
+	•	Fullscreen viewing.
+	•	Previous/next navigation.
+	•	Zoom.
+	•	Photo slideshow.
+	•	Adjustable slideshow speed.
+	•	Image information.
+	•	Folder-based browsing.
+Never modify the original uploaded photo.
+Generate thumbnails separately.
+ 
+⸻
+ 
+15. USER DASHBOARD
+Every user should have a personal dashboard showing:
+	•	Total storage quota.
+	•	Used storage.
+	•	Remaining storage.
+	•	Storage usage visualization.
+	•	Recent uploads.
+	•	Recently watched.
+	•	Continue Watching.
+	•	Favorite media.
+	•	Recent files.
+	•	Media library overview.
+	•	Upload activity.
+Only show the authenticated user’s personal information.
+ 
+⸻
+ 
+16. ADMIN DASHBOARD
+Create a comprehensive administration dashboard.
+User management
+	•	Total accounts.
+	•	Active accounts.
+	•	Disabled accounts.
+	•	Create account.
+	•	Edit account.
+	•	Reset password.
+	•	Delete account.
+	•	Individual storage quotas.
+Media management
+	•	Browse all users’ media.
+	•	Filter by user.
+	•	Search across media.
+	•	View file information.
+	•	Manage files where authorized.
+	•	Review storage consumption.
+Storage overview
+	•	Total disk capacity.
+	•	Used disk space.
+	•	Available disk space.
+	•	Storage consumption by user.
+	•	Total media storage.
+	•	Trash storage.
+	•	Temporary upload storage.
+System activity
+	•	Active sessions.
+	•	Active users.
+	•	Active streaming sessions.
+	•	Current bandwidth usage.
+	•	Active transcoding jobs.
+	•	Recent uploads.
+	•	Recent errors.
+	•	System events.
+ 
+⸻
+ 
+17. ADVANCED SERVER RESOURCE MONITORING
+Build a real-time system monitoring interface.
+This is a major feature, not an optional decorative dashboard.
+Use actual host system information. Do not show fabricated metrics.
+CPU
+Display:
+	•	CPU model.
+	•	CPU architecture.
+	•	Total CPU utilization.
+	•	Per-core utilization.
+	•	Core and thread count.
+	•	Current frequency where available.
+	•	Average system load.
+	•	Temperature where available.
+RAM
+Display:
+	•	Total memory.
+	•	Used memory.
+	•	Available memory.
+	•	Memory utilization.
+	•	Swap usage.
+GPU
+Build hardware-agnostic GPU detection.
+Display when available:
+	•	GPU manufacturer.
+	•	GPU model.
+	•	GPU utilization.
+	•	VRAM total.
+	•	VRAM used.
+	•	GPU temperature.
+	•	Power consumption.
+	•	Encoder/decoder utilization where supported.
+Support future NVIDIA and AMD GPU configurations.
+If there is no GPU, show:
+“No supported GPU detected”
+Do not display fake zero values for unavailable metrics. Use N/A where appropriate.
+Disk monitoring
+Display:
+	•	Physical disks.
+	•	Disk model.
+	•	Mount points.
+	•	Total capacity.
+	•	Used capacity.
+	•	Free capacity.
+	•	Read speed.
+	•	Write speed.
+	•	Disk health where available.
+	•	Storage utilization.
+Network monitoring
+Display:
+	•	Network interfaces.
+	•	Local IP addresses.
+	•	Upload speed.
+	•	Download speed.
+	•	Total uploaded bytes.
+	•	Total downloaded bytes.
+	•	Current network activity.
+Operating system
+Display:
+	•	OS name.
+	•	Kernel version.
+	•	Hostname.
+	•	System uptime.
+	•	Application uptime.
+	•	Server health.
+Vyntra service monitoring
+Display:
+	•	Active users.
+	•	Active sessions.
+	•	Streaming sessions.
+	•	Current streaming bandwidth.
+	•	Active uploads.
+	•	Active downloads.
+	•	Active transcoding jobs.
+	•	Database status.
+	•	Storage status.
+	•	Backup status.
+	•	Recent application errors.
+Monitoring behavior
+	•	Use real measurements.
+	•	Update metrics efficiently.
+	•	Use WebSocket or SSE for live updates.
+	•	Avoid excessive polling.
+	•	Make monitoring intervals configurable.
+	•	Do not allow ordinary users to access sensitive host information.
+	•	Restrict full system monitoring to Admin.
+ 
+⸻
+ 
+18. TRASH / RECYCLE BIN
+Implement a proper recycle bin.
+Features:
+	•	Move deleted files to trash.
+	•	Restore files.
+	•	Permanently delete files.
+	•	Empty trash.
+	•	Show deleted date.
+	•	Show file size.
+	•	Show original location.
+	•	Handle deleted folders safely.
+Use soft deletion where appropriate.
+Do not permanently delete files immediately when the user selects Delete.
+Ensure that restoring a file does not overwrite an existing file silently.
+ 
+⸻
+ 
+19. BACKUP & RESTORE SYSTEM
+Backup reliability is essential.
+Implement both automatic and manual backup.
+Automatic backup
+	•	Daily scheduled backup.
+	•	Configurable backup time.
+	•	Configurable backup directory.
+	•	Configurable retention policy.
+	•	Backup status.
+	•	Last successful backup time.
+	•	Backup error reporting.
+Manual backup
+Admin can initiate a backup from the dashboard.
+Backup contents
+Include:
+	•	SQLite database.
+	•	User account information.
+	•	Application configuration needed for recovery.
+	•	File metadata.
+	•	User media and uploaded files.
+	•	Playlists.
+	•	Favorites.
+	•	Watch history.
+	•	Relevant application settings.
+Sensitive secrets must be handled securely. Never expose passwords, session secrets, or credentials in backup logs.
+Backup integrity
+	•	Use a consistent SQLite backup method.
+	•	Avoid inconsistent database snapshots.
+	•	Generate a backup manifest.
+	•	Include file sizes and checksums.
+	•	Verify backup integrity.
+	•	Detect incomplete backups.
+	•	Never report success when verification fails.
+Restore
+Admin can:
+	•	View available backups.
+	•	Inspect backup details.
+	•	Select a backup.
+	•	Restore a backup.
+	•	View restore progress and errors.
+Before restoring:
+	1.	Create a safety backup of the current system.
+	2.	Validate the selected backup.
+	3.	Prevent unsafe partial restoration.
+	4.	Clearly communicate what will be replaced.
+	5.	Require explicit confirmation.
+Never silently overwrite existing user data.
+ 
+⸻
+ 
+20. SECURITY REQUIREMENTS
+Treat Vyntra as a private system that may contain sensitive personal files.
+Implement:
+	•	Argon2id password hashing.
+	•	Secure authentication sessions.
+	•	Secure session expiration.
+	•	Session revocation on logout.
+	•	Secure cookie settings.
+	•	CSRF protection where applicable.
+	•	Rate limiting for login and sensitive endpoints.
+	•	Input validation.
+	•	Output encoding.
+	•	Strict role-based authorization.
+	•	Server-side ownership validation.
+	•	Path traversal protection.
+	•	IDOR protection.
+	•	Safe file upload handling.
+	•	File size limits.
+	•	Secure file downloads.
+	•	Secure media streaming.
+	•	Database parameterization.
+	•	Audit logging.
+	•	Safe error responses.
+	•	Secret management through environment variables or protected configuration.
+Additional requirements:
+	•	Never store plaintext passwords.
+	•	Never expose internal filesystem paths to standard users.
+	•	Never trust frontend-supplied ownership information.
+	•	Never execute uploaded files.
+	•	Never expose FFmpeg or shell execution through user-controlled commands.
+	•	Never run the application as root.
+	•	Use a dedicated non-root service account.
+	•	Avoid opening public internet ports by default.
+Network security
+Vyntra must support:
+	1.	Local LAN access.
+	2.	Remote access through Tailscale.
+Do not require public port forwarding.
+Document a secure deployment approach for accessing Vyntra through Tailscale.
+Application authentication must remain mandatory even when a user connects through Tailscale.
+ 
+⸻
+ 
+21. UI/UX DESIGN
+The design should feel like a premium combination of Netflix and Plex, with a unique Vyntra identity.
+Visual direction
+	•	Premium dark theme.
+	•	Deep navy and charcoal backgrounds.
+	•	Elegant accent colors.
+	•	Clean typography.
+	•	Subtle animations.
+	•	Beautiful media posters and thumbnails.
+	•	Rounded cards.
+	•	Modern navigation.
+	•	High-quality spacing.
+	•	Responsive layouts.
+Avoid generic AI-generated dashboard aesthetics.
+Avoid excessive gradients, glowing effects, unnecessary glassmorphism, and visual clutter.
+Main navigation
+Create a clean navigation system:
+	•	Home.
+	•	Movies & Videos.
+	•	TV Shows.
+	•	Music.
+	•	Photos.
+	•	Files.
+	•	Favorites.
+	•	Playlists.
+	•	Continue Watching.
+	•	Settings.
+Admin-only navigation:
+	•	Admin Dashboard.
+	•	User Management.
+	•	Storage Management.
+	•	Server Monitoring.
+	•	Backup & Restore.
+	•	System Settings.
+	•	Audit Logs.
+Responsive design
+Support:
+	•	Desktop.
+	•	Laptop.
+	•	Tablet.
+	•	Mobile browsers.
+The interface should work well on smaller screens without losing important functionality.
+Loading and error states
+Use skeleton loading states where appropriate.
+Provide:
+	•	Empty states.
+	•	Error states.
+	•	Upload progress.
+	•	Confirmation dialogs.
+	•	Success feedback.
+	•	Accessible controls.
+Every visible button and menu item must have a real working action.
+ 
+⸻
+ 
+22. DATABASE DESIGN
+Design a normalized SQLite schema with appropriate indexes, constraints, and foreign keys.
+Include tables for:
+	•	users
+	•	sessions
+	•	files
+	•	folders
+	•	media_metadata
+	•	storage_quotas
+	•	upload_sessions
+	•	storage_reservations
+	•	watch_history
+	•	favorites
+	•	playlists
+	•	playlist_items
+	•	trash_items
+	•	streaming_sessions
+	•	transcoding_jobs
+	•	audit_logs
+	•	system_settings
+	•	backup_records
+Add timestamps and ownership fields where appropriate.
+Use database migrations.
+Use transactions for critical operations such as:
+	•	Account creation.
+	•	Quota reservations.
+	•	File metadata registration.
+	•	File deletion.
+	•	Trash restoration.
+	•	Playlist changes.
+	•	Backup record updates.
+Ensure foreign keys and database integrity are enabled.
+Do not store large media binaries inside SQLite. Store files on the filesystem and keep their metadata in the database.
+ 
+⸻
+ 
+23. PERFORMANCE & RESOURCE MANAGEMENT
+The system runs on a personal Kali Linux PC, so resource efficiency matters.
+Requirements:
+	•	CPU-only compatibility.
+	•	Low idle resource usage.
+	•	Efficient file streaming.
+	•	Streaming without loading entire files into RAM.
+	•	Configurable concurrent uploads.
+	•	Configurable concurrent streams.
+	•	Configurable transcoding limits.
+	•	Thumbnail caching.
+	•	Metadata caching where appropriate.
+	•	Database indexes.
+	•	Efficient pagination.
+	•	Background jobs for expensive tasks.
+	•	Cleanup of abandoned temporary files.
+	•	Graceful shutdown.
+	•	Recovery from interrupted uploads.
+Avoid unnecessary background services.
+Do not start resource-heavy transcoding jobs automatically.
+ 
+⸻
+ 
+24. KALI LINUX DEPLOYMENT
+Provide a real deployment process for Kali Linux.
+Requirements:
+	•	Install dependencies.
+	•	Build the Rust backend.
+	•	Build the React frontend.
+	•	Configure storage directories.
+	•	Initialize SQLite.
+	•	Create the first administrator account securely.
+	•	Configure environment variables.
+	•	Configure Tailscale access.
+	•	Configure LAN access.
+	•	Configure systemd service.
+	•	Run under a non-root account.
+	•	Configure logs.
+	•	Configure daily backup scheduling.
+	•	Configure restart behavior.
+	•	Provide update and recovery instructions.
+Create:
+	•	.env.example
+	•	README.md
+	•	Installation script.
+	•	Startup script.
+	•	Backup script if necessary.
+	•	systemd service example.
+	•	Configuration documentation.
+Do not include real passwords, API keys, or secrets in source code.
+ 
+⸻
+ 
+25. TESTING REQUIREMENTS
+Write real automated tests.
+Authentication tests
+	•	Login success.
+	•	Login failure.
+	•	Password hashing.
+	•	Session expiration.
+	•	Logout.
+	•	Disabled account access.
+User isolation tests
+	•	User A cannot read User B’s file.
+	•	User A cannot download User B’s file.
+	•	User A cannot stream User B’s media.
+	•	User A cannot modify User B’s playlist.
+	•	User A cannot access User B’s watch history.
+	•	Standard users cannot access admin APIs.
+	•	Changing IDs in requests does not bypass permissions.
+Account management tests
+	•	Admin can create accounts.
+	•	Standard users cannot create accounts.
+	•	Account limit is enforced.
+	•	Last administrator cannot be accidentally removed.
+Storage tests
+	•	Quota enforcement.
+	•	Concurrent upload quota reservation.
+	•	Insufficient disk space.
+	•	Failed upload cleanup.
+	•	File rename.
+	•	File movement.
+	•	Trash and restoration.
+Streaming tests
+	•	HTTP Range requests.
+	•	Partial content responses.
+	•	Seeking.
+	•	Authenticated access.
+	•	Unauthorized streaming rejection.
+	•	Original file integrity.
+Backup tests
+	•	Daily backup scheduling.
+	•	Manual backup.
+	•	Backup verification.
+	•	Restore.
+	•	Failed restore handling.
+	•	Safety backup before restoration.
+Monitoring tests
+	•	CPU and RAM metrics.
+	•	Disk metrics.
+	•	Network metrics.
+	•	No-GPU fallback.
+	•	GPU-unavailable handling.
+Frontend tests
+	•	Authentication flow.
+	•	Navigation.
+	•	Upload progress.
+	•	Media player controls.
+	•	Responsive layouts.
+	•	Admin-only screens.
+Never claim tests passed unless they were actually executed.
+ 
+⸻
+ 
+26. IMPLEMENTATION STRATEGY
+Work in the following phases.
+Do not attempt to generate the entire application as one giant unstructured code dump.
+Phase 1 — Architecture & Foundation
+	•	Inspect the working environment.
+	•	Establish project structure.
+	•	Set up Rust backend.
+	•	Set up React frontend.
+	•	Configure SQLite and migrations.
+	•	Configure application settings.
+	•	Implement health checks.
+	•	Build the initial application shell.
+Phase 2 — Authentication & Security
+	•	Implement authentication.
+	•	Implement roles.
+	•	Implement account management.
+	•	Enforce the 5-account limit.
+	•	Implement server-side permissions.
+	•	Implement strict user isolation.
+	•	Add security tests.
+Phase 3 — File Storage & Quotas
+	•	Implement uploads.
+	•	Implement file management.
+	•	Implement folder management.
+	•	Implement downloads.
+	•	Implement storage quotas.
+	•	Implement concurrent upload reservations.
+	•	Implement storage dashboard.
+Phase 4 — Media Library & Streaming
+	•	Implement metadata extraction.
+	•	Implement media library.
+	•	Implement original-quality streaming.
+	•	Implement HTTP Range support.
+	•	Implement video player.
+	•	Implement subtitle and audio-track support.
+	•	Implement optional adaptive streaming.
+Phase 5 — Personal Media Features
+	•	Watch history.
+	•	Resume playback.
+	•	Favorites.
+	•	Playlists.
+	•	Audio player.
+	•	Photo gallery.
+	•	Slideshow.
+Phase 6 — Administration & Monitoring
+	•	Admin dashboard.
+	•	User management.
+	•	Global media management.
+	•	Storage monitoring.
+	•	CPU/RAM/GPU monitoring.
+	•	Disk monitoring.
+	•	Network monitoring.
+	•	Application health and activity monitoring.
+Phase 7 — Trash & Backup
+	•	Recycle bin.
+	•	Restore deleted files.
+	•	Daily automatic backup.
+	•	Manual backup.
+	•	Backup verification.
+	•	Safe restore workflow.
+Phase 8 — Deployment & Final Validation
+	•	Kali Linux deployment.
+	•	systemd configuration.
+	•	Tailscale access documentation.
+	•	Production build.
+	•	Automated tests.
+	•	Security tests.
+	•	Performance checks.
+	•	Final documentation.
+Complete each phase with its necessary implementation checks and tests before moving to the next phase.
+Do not replace implementation with a plan or repeatedly stop for unnecessary approval. If a genuinely important architectural decision or destructive operation requires my input, explain the issue and ask before proceeding.
+ 
+⸻
+ 
+27. IMPORTANT DEVELOPMENT RULES
+Follow these rules throughout development:
+	1.	Build working features, not static mockups.
+	2.	Never use fake monitoring metrics.
+	3.	Never use mock authentication.
+	4.	Never simulate successful uploads.
+	5.	Never create placeholder API endpoints for unfinished core features and claim completion.
+	6.	Never weaken user isolation for convenience.
+	7.	Never modify original uploaded media files.
+	8.	Never require a GPU.
+	9.	Never expose the server publicly by default.
+	10.	Never run the application as root.
+	11.	Never delete user data without explicit authorization.
+	12.	Never silently overwrite files during restore.
+	13.	Keep the architecture modular.
+	14.	Keep the code readable and maintainable.
+	15.	Use proper error handling.
+	16.	Maintain a clear implementation checklist.
+	17.	Document important architectural decisions.
+	18.	Report incomplete features honestly.
+	19.	Run actual tests and builds.
+	20.	Do not claim production readiness until the relevant checks pass.
+If a feature cannot be fully implemented because of browser, operating system, codec, or hardware limitations, explain the limitation and provide the safest practical alternative.
+ 
+⸻
+ 
+28. FINAL DELIVERABLES
+At the end, provide:
+	1.	Complete Vyntra source code.
+	2.	Working Rust backend.
+	3.	Working React frontend.
+	4.	SQLite database migrations.
+	5.	Authentication and authorization.
+	6.	Fully functional file storage.
+	7.	Working original-quality video streaming.
+	8.	Optional adaptive streaming.
+	9.	Audio and photo experiences.
+	10.	Admin dashboard.
+	11.	Server monitoring dashboard.
+	12.	Storage quota management.
+	13.	Trash and restore.
+	14.	Automatic and manual backups.
+	15.	Security tests.
+	16.	Backend and frontend tests.
+	17.	Kali Linux installation instructions.
+	18.	Tailscale remote access instructions.
+	19.	systemd deployment instructions.
+	20.	Complete README.
+At project completion, provide a concise implementation report containing:
+	•	Features completed.
+	•	Features not completed.
+	•	Backend build result.
+	•	Frontend build result.
+	•	Automated test results.
+	•	Security test results.
+	•	Deployment status.
+	•	Known limitations.
+	•	Exact commands to start Vyntra.
+FINAL OBJECTIVE
+Deliver Vyntra as a secure, private, lightweight, fully functional self-hosted media streaming and storage platform running on my Kali Linux PC, accessible over LAN and Tailscale, supporting up to five accounts with strict user isolation, original-quality streaming, optional adaptive streaming, detailed server monitoring, individual storage quotas, and reliable automatic backups.
+Start by inspecting the available development environment and establishing the architecture. Then implement the project phase by phase. Prioritize security, data integrity, and real functionality over visual decoration.

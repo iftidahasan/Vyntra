@@ -1,0 +1,6 @@
+{
+  "name": "Vyntra",
+  "description": "Your Private Media Universe — self-hosted media streaming, universal file storage, user isolation, storage quotas, server monitoring, and backups.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

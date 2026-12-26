@@ -1,0 +1,30 @@
+[Unit]
+Description=Vyntra Private Media Streaming & Storage Server
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=vyntra
+Group=vyntra
+WorkingDirectory=/opt/vyntra
+EnvironmentFile=/etc/vyntra/vyntra.env
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node /opt/vyntra/node_modules/.bin/tsx /opt/vyntra/server.ts
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=15
+
+# Hardening — never run as root
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/vyntra /var/backups/vyntra
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target
