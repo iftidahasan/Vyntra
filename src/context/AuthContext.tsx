@@ -2,6 +2,15 @@ import React, { createContext, useCallback, useContext, useEffect, useState } fr
 import { apiFetch, clearTicketCache, setAuthToken, setUnauthorizedHandler } from '../lib/api';
 import type { QuotaSummary, User } from '../types/vyntra';
 
+interface SetupAdminPayload {
+  username: string;
+  displayName: string;
+  email: string;
+  password: string;
+  pin?: string;
+  avatarColor?: string;
+}
+
 interface AuthContextValue {
   user: User | null;
   quota: QuotaSummary | null;
@@ -9,7 +18,9 @@ interface AuthContextValue {
   maxAccounts: number;
   loading: boolean;
   login: (username: string, password: string) => Promise<void>;
-  setupAdmin: (payload: { username: string; displayName: string; email: string; password: string }) => Promise<void>;
+  loginWithPin: (profileId: string, pin: string) => Promise<void>;
+  setupProfilePin: (profileId: string, password: string, pin: string) => Promise<void>;
+  setupAdmin: (payload: SetupAdminPayload) => Promise<void>;
   logout: () => Promise<void>;
   refreshMe: () => Promise<void>;
   setQuota: (q: QuotaSummary) => void;
@@ -47,27 +58,56 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => setUnauthorizedHandler(null);
   }, [checkStatus]);
 
-  const login = useCallback(async (username: string, password: string) => {
-    const res = await apiFetch<{ token: string; user: User; quota: QuotaSummary }>('/api/auth/login', {
-      method: 'POST',
-      body: JSON.stringify({ username, password }),
-    });
+  const applySession = useCallback((res: { token: string; user: User; quota: QuotaSummary }) => {
     setAuthToken(res.token);
     setUser(res.user);
     setQuota(res.quota);
     setNeedsSetup(false);
   }, []);
 
-  const setupAdmin = useCallback(async (payload: { username: string; displayName: string; email: string; password: string }) => {
-    const res = await apiFetch<{ token: string; user: User; quota: QuotaSummary }>('/api/auth/setup-admin', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-    setAuthToken(res.token);
-    setUser(res.user);
-    setQuota(res.quota);
-    setNeedsSetup(false);
-  }, []);
+  const login = useCallback(
+    async (username: string, password: string) => {
+      const res = await apiFetch<{ token: string; user: User; quota: QuotaSummary }>('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ username, password }),
+      });
+      applySession(res);
+    },
+    [applySession]
+  );
+
+  const loginWithPin = useCallback(
+    async (profileId: string, pin: string) => {
+      const res = await apiFetch<{ token: string; user: User; quota: QuotaSummary }>('/api/auth/pin-login', {
+        method: 'POST',
+        body: JSON.stringify({ profileId, pin }),
+      });
+      applySession(res);
+    },
+    [applySession]
+  );
+
+  const setupProfilePin = useCallback(
+    async (profileId: string, password: string, pin: string) => {
+      const res = await apiFetch<{ token: string; user: User; quota: QuotaSummary }>('/api/auth/setup-profile-pin', {
+        method: 'POST',
+        body: JSON.stringify({ profileId, password, pin }),
+      });
+      applySession(res);
+    },
+    [applySession]
+  );
+
+  const setupAdmin = useCallback(
+    async (payload: SetupAdminPayload) => {
+      const res = await apiFetch<{ token: string; user: User; quota: QuotaSummary }>('/api/auth/setup-admin', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      applySession(res);
+    },
+    [applySession]
+  );
 
   const logout = useCallback(async () => {
     try {
@@ -90,7 +130,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   return (
     <AuthContext.Provider
-      value={{ user, quota, needsSetup, maxAccounts, loading, login, setupAdmin, logout, refreshMe, setQuota }}
+      value={{
+        user,
+        quota,
+        needsSetup,
+        maxAccounts,
+        loading,
+        login,
+        loginWithPin,
+        setupProfilePin,
+        setupAdmin,
+        logout,
+        refreshMe,
+        setQuota,
+      }}
     >
       {children}
     </AuthContext.Provider>

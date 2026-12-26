@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import {
   Activity,
   Clock,
+  Cloud,
   DatabaseBackup,
   Film,
   FolderOpen,
@@ -14,6 +15,8 @@ import {
   Menu,
   Music,
   ScrollText,
+  Search,
+  Server,
   Settings,
   Shield,
   Sliders,
@@ -46,6 +49,7 @@ const USER_NAV: NavEntry[] = [
   { route: 'music', label: 'Music', icon: Music },
   { route: 'photos', label: 'Photos', icon: ImageIcon },
   { route: 'files', label: 'Files', icon: FolderOpen },
+  { route: 'server-files', label: 'Server Files', icon: Server },
   { route: 'favorites', label: 'Favorites', icon: Heart },
   { route: 'playlists', label: 'Playlists', icon: ListMusic },
   { route: 'history', label: 'Continue Watching', icon: Clock },
@@ -57,6 +61,7 @@ const ADMIN_NAV: NavEntry[] = [
   { route: 'admin-overview', label: 'Admin Dashboard', icon: Shield },
   { route: 'admin-users', label: 'User Management', icon: Users },
   { route: 'admin-storage', label: 'Storage', icon: HardDrive },
+  { route: 'admin-gdrive', label: 'Google Drive', icon: Cloud },
   { route: 'admin-monitoring', label: 'Server Monitoring', icon: Activity },
   { route: 'admin-backups', label: 'Backup & Restore', icon: DatabaseBackup },
   { route: 'admin-settings', label: 'System Settings', icon: Sliders },
@@ -70,6 +75,7 @@ const ROUTE_TITLES: Record<AppRoute, string> = {
   music: 'Music',
   photos: 'Photos',
   files: 'Files',
+  'server-files': 'Server File Manager',
   favorites: 'Favorites',
   playlists: 'Playlists',
   history: 'Continue Watching',
@@ -78,6 +84,7 @@ const ROUTE_TITLES: Record<AppRoute, string> = {
   'admin-overview': 'Admin Dashboard',
   'admin-users': 'User Management',
   'admin-storage': 'Storage Management',
+  'admin-gdrive': 'Google Drive',
   'admin-monitoring': 'Server Monitoring',
   'admin-backups': 'Backup & Restore',
   'admin-settings': 'System Settings',
@@ -87,10 +94,11 @@ const ROUTE_TITLES: Record<AppRoute, string> = {
 interface AppShellProps {
   route: AppRoute;
   onNavigate: (route: AppRoute) => void;
+  onOpenSearch?: () => void;
   children: React.ReactNode;
 }
 
-export function AppShell({ route, onNavigate, children }: AppShellProps) {
+export function AppShell({ route, onNavigate, onOpenSearch, children }: AppShellProps) {
   const { user, quota, logout } = useAuth();
   const { uploadFiles } = useUploads();
   const { currentTrack } = useAudioPlayer();
@@ -250,7 +258,21 @@ export function AppShell({ route, onNavigate, children }: AppShellProps) {
             </h1>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
+            {onOpenSearch && (
+              <button
+                type="button"
+                onClick={onOpenSearch}
+                className="flex items-center gap-2 rounded-lg border border-white/10 bg-[#11161F] px-2.5 py-1.5 text-xs text-slate-400 transition-colors hover:border-white/20 hover:text-slate-100 whitespace-nowrap shrink-0"
+                aria-label="Search Vyntra (Ctrl+K)"
+              >
+                <Search className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden sm:inline">Search...</span>
+                <kbd className="hidden rounded border border-white/10 bg-[#0A0D12] px-1.5 py-0.5 font-mono text-[10px] text-slate-500 md:inline">
+                  Ctrl K
+                </kbd>
+              </button>
+            )}
             <input
               ref={fileInputRef}
               type="file"

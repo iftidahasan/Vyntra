@@ -6,3 +6,9 @@ coverage/
 *.log
 .env*
 !.env.example
+vyntra-data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+.playwright-cli/

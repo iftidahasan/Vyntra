@@ -18,10 +18,19 @@ export interface User {
   role: 'admin' | 'user';
   is_active: number;
   must_change_password: number;
+  has_pin?: number | boolean;
+  avatar_color?: string;
   last_login_at?: string | null;
   created_at?: string;
   file_count?: number;
   quota?: QuotaSummary;
+}
+
+export interface ProfileSummary {
+  id: string;
+  displayName: string;
+  hasPin: boolean;
+  avatarColor: string;
 }
 
 export interface QuotaSummary {
@@ -46,6 +55,7 @@ export interface FolderItem {
   name: string;
   created_at: string;
   updated_at: string;
+  item_count?: number;
 }
 
 export interface FileItem {
@@ -270,6 +280,118 @@ export interface AuditLogRow {
   created_at: string;
 }
 
+export interface GoogleDriveAccount {
+  id: string;
+  google_user_id: string;
+  email: string;
+  display_name: string;
+  avatar_url: string;
+  label: string;
+  token_expires_at: string | null;
+  quota_limit_bytes: number | null;
+  quota_used_bytes: number | null;
+  quota_trash_bytes: number | null;
+  status: 'connected' | 'needs_reconnect';
+  last_synced_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface GoogleDriveFile {
+  id: string;
+  name: string;
+  mimeType: string;
+  isFolder: boolean;
+  size: number | null;
+  modifiedTime: string | null;
+  createdTime: string | null;
+  trashed: boolean;
+  parents: string[];
+  webViewLink: string;
+  canRename: boolean;
+  canTrash: boolean;
+  canDelete: boolean;
+  canDownload: boolean;
+}
+
+export interface SharedFolderSummary {
+  id: string;
+  name: string;
+  description: string;
+  relativePath?: string;
+  permission: 'read' | 'read_write';
+  permissionCount?: number;
+  sizeBytes: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ServerStorageInfo {
+  rootLabel: string;
+  rootPath: string;
+  disk: {
+    totalBytes: number;
+    usedBytes: number;
+    freeBytes: number;
+    availableBytes: number;
+    usedPct: number;
+  };
+  sharedTotalBytes: number;
+  maxUploadBytes: number;
+}
+
+export interface ServerFilesOverview {
+  isAdmin: boolean;
+  myQuota: QuotaSummary;
+  sharedFolders: SharedFolderSummary[];
+  storage?: ServerStorageInfo;
+  users?: Array<{
+    id: string;
+    username: string;
+    display_name: string;
+    role: 'admin' | 'user';
+    is_active: number;
+    quota: QuotaSummary;
+  }>;
+  protectedPolicy?: string[];
+}
+
+export interface ServerFileEntry {
+  name: string;
+  path: string;
+  sizeBytes: number;
+  mimeType: string;
+  modifiedAt: string;
+}
+
+export interface ServerFolderEntry {
+  name: string;
+  path: string;
+  modifiedAt: string;
+  sharedFolderId?: string;
+  sharedFolderName?: string;
+  permissionCount?: number;
+}
+
+export interface ServerBrowseResponse {
+  scope: 'server' | 'shared';
+  sharedFolderId: string | null;
+  permission: 'read' | 'read_write';
+  currentPath: string;
+  breadcrumbs: Array<{ name: string; path: string }>;
+  folders: ServerFolderEntry[];
+  files: ServerFileEntry[];
+  allFolders: Array<{ path: string; name: string }>;
+  disk: {
+    totalBytes: number;
+    usedBytes: number;
+    freeBytes: number;
+    availableBytes: number;
+    usedPct: number;
+  };
+  hiddenProtectedCount: number;
+}
+
 export type AppRoute =
   | 'home'
   | 'videos'
@@ -277,6 +399,7 @@ export type AppRoute =
   | 'music'
   | 'photos'
   | 'files'
+  | 'server-files'
   | 'favorites'
   | 'playlists'
   | 'history'
@@ -285,6 +408,7 @@ export type AppRoute =
   | 'admin-overview'
   | 'admin-users'
   | 'admin-storage'
+  | 'admin-gdrive'
   | 'admin-monitoring'
   | 'admin-backups'
   | 'admin-settings'

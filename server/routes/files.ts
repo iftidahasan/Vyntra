@@ -66,8 +66,10 @@ export function createFilesRouter(
       const like = `%${search}%`;
       folders = vdb.db
         .prepare(
-          `SELECT id, owner_id, parent_id, name, created_at, updated_at
-           FROM folders WHERE owner_id = ? AND is_trashed = 0 AND name LIKE ? ORDER BY name COLLATE NOCASE ASC`
+          `SELECT fo.id, fo.owner_id, fo.parent_id, fo.name, fo.created_at, fo.updated_at,
+                  (SELECT COUNT(*) FROM folders sf WHERE sf.parent_id = fo.id AND sf.owner_id = fo.owner_id AND sf.is_trashed = 0)
+                  + (SELECT COUNT(*) FROM files fi WHERE fi.folder_id = fo.id AND fi.owner_id = fo.owner_id AND fi.is_trashed = 0) AS item_count
+           FROM folders fo WHERE fo.owner_id = ? AND fo.is_trashed = 0 AND fo.name LIKE ? ORDER BY fo.name COLLATE NOCASE ASC`
         )
         .all(ownerId, like);
 
@@ -87,14 +89,18 @@ export function createFilesRouter(
       folders = folderId
         ? vdb.db
             .prepare(
-              `SELECT id, owner_id, parent_id, name, created_at, updated_at
-               FROM folders WHERE owner_id = ? AND parent_id = ? AND is_trashed = 0 ORDER BY name COLLATE NOCASE ASC`
+              `SELECT fo.id, fo.owner_id, fo.parent_id, fo.name, fo.created_at, fo.updated_at,
+                      (SELECT COUNT(*) FROM folders sf WHERE sf.parent_id = fo.id AND sf.owner_id = fo.owner_id AND sf.is_trashed = 0)
+                      + (SELECT COUNT(*) FROM files fi WHERE fi.folder_id = fo.id AND fi.owner_id = fo.owner_id AND fi.is_trashed = 0) AS item_count
+               FROM folders fo WHERE fo.owner_id = ? AND fo.parent_id = ? AND fo.is_trashed = 0 ORDER BY fo.name COLLATE NOCASE ASC`
             )
             .all(ownerId, folderId)
         : vdb.db
             .prepare(
-              `SELECT id, owner_id, parent_id, name, created_at, updated_at
-               FROM folders WHERE owner_id = ? AND parent_id IS NULL AND is_trashed = 0 ORDER BY name COLLATE NOCASE ASC`
+              `SELECT fo.id, fo.owner_id, fo.parent_id, fo.name, fo.created_at, fo.updated_at,
+                      (SELECT COUNT(*) FROM folders sf WHERE sf.parent_id = fo.id AND sf.owner_id = fo.owner_id AND sf.is_trashed = 0)
+                      + (SELECT COUNT(*) FROM files fi WHERE fi.folder_id = fo.id AND fi.owner_id = fo.owner_id AND fi.is_trashed = 0) AS item_count
+               FROM folders fo WHERE fo.owner_id = ? AND fo.parent_id IS NULL AND fo.is_trashed = 0 ORDER BY fo.name COLLATE NOCASE ASC`
             )
             .all(ownerId);
 
@@ -242,6 +248,176 @@ export function createFilesRouter(
         .run(newId(), folder.owner_id, id, folder.name, folder.parent_id, pathLabel, Number(childFiles.sz || 0), req.user!.username, now);
     });
     res.json({ ok: true });
+  });
+
+  // Global search across the signed-in user's non-trashed files & folders with include/exclude filters
+  router.get('/search', mw.requireAuth, (req, res) => {
+    const ownerId = req.user!.id;
+    const rawQ = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 120) : '';
+    const categoryGroup = typeof req.query.category === 'string' ? req.query.category.trim().toLowerCase() : 'all';
+    const favoritesOnly = req.query.favorites === 'true';
+    const sortBy = typeof req.query.sort === 'string' ? req.query.sort : 'relevance';
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
+
+    const GROUP_MAP: Record<string, string[]> = {
+      video: ['movie', 'tv', 'video'],
+      audio: ['audio'],
+      image: ['image'],
+      document: ['pdf', 'document'],
+      other: ['archive', 'software', 'other'],
+    };
+
+    const VALID_CATEGORIES = new Set([
+      'movie',
+      'tv',
+      'video',
+      'audio',
+      'image',
+      'pdf',
+      'document',
+      'archive',
+      'software',
+      'other',
+    ]);
+
+    function expandTokens(raw: string): string[] {
+      const out = new Set<string>();
+      for (const token of raw.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)) {
+        if (GROUP_MAP[token]) {
+          for (const c of GROUP_MAP[token]) out.add(c);
+        } else if (VALID_CATEGORIES.has(token)) {
+          out.add(token);
+        }
+      }
+      return Array.from(out);
+    }
+
+    const baseWhere: string[] = ['f.owner_id = ?', 'f.is_trashed = 0'];
+    const baseParams: Array<string | number> = [ownerId];
+
+    if (rawQ) {
+      const like = `%${rawQ}%`;
+      baseWhere.push(
+        `(f.original_name LIKE ? OR COALESCE(m.title,'') LIKE ? OR COALESCE(m.artist,'') LIKE ? OR COALESCE(m.album,'') LIKE ? OR COALESCE(f.series_name,'') LIKE ?)`
+      );
+      baseParams.push(like, like, like, like, like);
+    }
+
+    // Compute per-group counts before category/favorites filtering so filter tabs stay informative
+    const countRow = vdb.db
+      .prepare(
+        `SELECT
+           COUNT(*) AS total,
+           COALESCE(SUM(CASE WHEN f.category IN ('movie','tv','video') THEN 1 ELSE 0 END), 0) AS video,
+           COALESCE(SUM(CASE WHEN f.category = 'audio' THEN 1 ELSE 0 END), 0) AS audio,
+           COALESCE(SUM(CASE WHEN f.category = 'image' THEN 1 ELSE 0 END), 0) AS image,
+           COALESCE(SUM(CASE WHEN f.category IN ('pdf','document') THEN 1 ELSE 0 END), 0) AS document,
+           COALESCE(SUM(CASE WHEN f.category IN ('archive','software','other') THEN 1 ELSE 0 END), 0) AS other,
+           COALESCE(SUM(CASE WHEN EXISTS(SELECT 1 FROM favorites fav WHERE fav.user_id = ? AND fav.file_id = f.id) THEN 1 ELSE 0 END), 0) AS favorites
+         FROM files f
+         LEFT JOIN media_metadata m ON m.file_id = f.id
+         WHERE ${baseWhere.join(' AND ')}`
+      )
+      .get(ownerId, ...baseParams) as Record<string, number> | undefined;
+
+    const where = [...baseWhere];
+    const params: Array<string | number> = [...baseParams];
+
+    if (categoryGroup && categoryGroup !== 'all') {
+      const included = expandTokens(categoryGroup);
+      if (included.length > 0) {
+        where.push(`f.category IN (${included.map(() => '?').join(',')})`);
+        params.push(...included);
+      }
+    }
+
+    const excludeRaw = typeof req.query.exclude === 'string' ? req.query.exclude : '';
+    if (excludeRaw) {
+      const excluded = expandTokens(excludeRaw);
+      if (excluded.length > 0) {
+        where.push(`f.category NOT IN (${excluded.map(() => '?').join(',')})`);
+        params.push(...excluded);
+      }
+    }
+
+    if (favoritesOnly) {
+      where.push('EXISTS(SELECT 1 FROM favorites fav WHERE fav.user_id = ? AND fav.file_id = f.id)');
+      params.push(ownerId);
+    }
+
+    let orderClause = 'f.created_at DESC';
+    const orderParams: Array<string | number> = [];
+    if (sortBy === 'name') {
+      orderClause = 'f.original_name COLLATE NOCASE ASC';
+    } else if (sortBy === 'size') {
+      orderClause = 'f.size_bytes DESC';
+    } else if (sortBy === 'date') {
+      orderClause = 'f.created_at DESC';
+    } else if (rawQ) {
+      const prefixLike = `${rawQ}%`;
+      orderClause = `CASE WHEN LOWER(f.original_name) = LOWER(?) OR LOWER(COALESCE(m.title,'')) = LOWER(?) THEN 0
+                          WHEN f.original_name LIKE ? OR COALESCE(m.title,'') LIKE ? THEN 1
+                          ELSE 2 END ASC, f.created_at DESC`;
+      orderParams.push(rawQ, rawQ, prefixLike, prefixLike);
+    }
+
+    const rows = vdb.db
+      .prepare(
+        `SELECT f.id, f.owner_id, f.folder_id, f.original_name, f.mime_type, f.category, f.size_bytes,
+                f.series_name, f.season_number, f.episode_number, f.created_at, f.updated_at,
+                m.duration_seconds, m.width, m.height, m.thumbnail_key, m.title, m.artist, m.album,
+                EXISTS(SELECT 1 FROM favorites fav WHERE fav.user_id = ? AND fav.file_id = f.id) AS is_favorite
+         FROM files f
+         LEFT JOIN media_metadata m ON m.file_id = f.id
+         WHERE ${where.join(' AND ')}
+         ORDER BY ${orderClause}
+         LIMIT ?`
+      )
+      .all(ownerId, ...params, ...orderParams, limit) as Array<Record<string, unknown>>;
+
+    const pathCache = new Map<string, string>();
+    const files = rows.map((row) => {
+      const fid = typeof row.folder_id === 'string' && row.folder_id ? row.folder_id : null;
+      let folderPath = 'My Files';
+      if (fid) {
+        if (!pathCache.has(fid)) {
+          pathCache.set(fid, buildFolderPathLabel(vdb, fid, ownerId));
+        }
+        folderPath = pathCache.get(fid) || 'My Files';
+      }
+      return { ...row, folderPath };
+    });
+
+    // Include matching folders when query is non-empty and not narrowed to favorites/media-only
+    let folders: Array<{ id: string; name: string; parent_id: string | null; folderPath: string }> = [];
+    if (rawQ && !favoritesOnly && (!categoryGroup || categoryGroup === 'all')) {
+      const rawFolders = vdb.db
+        .prepare(
+          `SELECT id, name, parent_id
+           FROM folders WHERE owner_id = ? AND is_trashed = 0 AND name LIKE ?
+           ORDER BY name COLLATE NOCASE ASC LIMIT 12`
+        )
+        .all(ownerId, `%${rawQ}%`) as Array<{ id: string; name: string; parent_id: string | null }>;
+      folders = rawFolders.map((fo) => ({
+        ...fo,
+        folderPath: fo.parent_id ? buildFolderPathLabel(vdb, fo.parent_id, ownerId) : 'My Files',
+      }));
+    }
+
+    res.json({
+      query: rawQ,
+      files,
+      folders,
+      counts: {
+        all: Number(countRow?.total || 0),
+        video: Number(countRow?.video || 0),
+        audio: Number(countRow?.audio || 0),
+        image: Number(countRow?.image || 0),
+        document: Number(countRow?.document || 0),
+        other: Number(countRow?.other || 0),
+        favorites: Number(countRow?.favorites || 0),
+      },
+    });
   });
 
   // File details (metadata, subtitles, transcodes, owner path omitted for standard users)

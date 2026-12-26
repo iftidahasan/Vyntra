@@ -4,6 +4,7 @@ import { useToast } from '../components/Toast';
 import { useAuth } from '../context/AuthContext';
 import { apiFetch } from '../lib/api';
 import { formatBytes, formatDateTime } from '../lib/format';
+import { AVATAR_COLORS, getAvatarColor, getInitials } from '../lib/avatar';
 
 interface SessionRow {
   id: string;
@@ -20,6 +21,11 @@ export function SettingsPage() {
 
   const [displayName, setDisplayName] = useState(user?.display_name || '');
   const [email, setEmail] = useState(user?.email || '');
+  const [avatarColor, setAvatarColor] = useState(user?.avatar_color || '');
+  const [currentPin, setCurrentPin] = useState('');
+  const [pinPassword, setPinPassword] = useState('');
+  const [newPin, setNewPin] = useState('');
+  const [confirmPin, setConfirmPin] = useState('');
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -43,12 +49,45 @@ export function SettingsPage() {
     try {
       await apiFetch('/api/auth/profile', {
         method: 'PATCH',
-        body: JSON.stringify({ displayName, email }),
+        body: JSON.stringify({ displayName, email, avatarColor }),
       });
       await refreshMe();
       notify('Profile updated.', 'success');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Profile update failed.', 'error');
+    }
+  };
+
+  const hasPin = Boolean(user?.has_pin);
+
+  const changePin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!/^\d{4,8}$/.test(newPin)) {
+      notify('PIN must be 4 to 8 digits.', 'error');
+      return;
+    }
+    if (newPin !== confirmPin) {
+      notify('New PIN entries do not match.', 'error');
+      return;
+    }
+    try {
+      await apiFetch('/api/auth/pin', {
+        method: 'POST',
+        body: JSON.stringify(
+          hasPin
+            ? { currentPin, newPin }
+            : { currentPassword: pinPassword, newPin }
+        ),
+      });
+      setCurrentPin('');
+      setPinPassword('');
+      setNewPin('');
+      setConfirmPin('');
+      await refreshMe();
+      notify(hasPin ? 'Login PIN updated. Other sessions were signed out.' : 'Login PIN created.', 'success');
+      void loadSessions();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'PIN update failed.', 'error');
     }
   };
 
@@ -116,6 +155,34 @@ export function SettingsPage() {
             />
           </div>
         </div>
+        <div className="flex items-center gap-4">
+          <span
+            className="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-full font-display text-base font-semibold text-white"
+            style={{ backgroundColor: getAvatarColor(user?.id || '', avatarColor) }}
+            aria-hidden="true"
+          >
+            {getInitials(displayName || user?.display_name || '?')}
+          </span>
+          <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Avatar color">
+            {AVATAR_COLORS.map((color) => {
+              const active = getAvatarColor(user?.id || '', avatarColor) === color;
+              return (
+                <button
+                  key={color}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  aria-label={`Choose avatar color ${color}`}
+                  onClick={() => setAvatarColor(color)}
+                  className={`h-6 w-6 rounded-full transition-transform ${
+                    active ? 'ring-2 ring-white ring-offset-2 ring-offset-[#11161F]' : 'opacity-80 hover:opacity-100'
+                  }`}
+                  style={{ backgroundColor: color }}
+                />
+              );
+            })}
+          </div>
+        </div>
         <button type="submit" className="rounded-lg bg-[#0284C7] px-4 py-2 text-xs font-medium text-white hover:bg-[#0EA5E9]">
           Save profile
         </button>
@@ -152,6 +219,70 @@ export function SettingsPage() {
           </dl>
         </section>
       )}
+
+      {/* Login PIN */}
+      <form onSubmit={(e) => void changePin(e)} className="rounded-xl border border-white/[0.08] bg-[#11161F] p-6 space-y-4">
+        <div>
+          <h2 className="text-base font-semibold text-slate-100">{hasPin ? 'Change login PIN' : 'Set login PIN'}</h2>
+          <p className="mt-1 text-xs text-slate-400">Used when signing in from your profile avatar (4–8 digits).</p>
+        </div>
+        <div className="space-y-3">
+          {hasPin ? (
+            <div>
+              <label className="block text-xs font-medium text-slate-400">Current PIN</label>
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={8}
+                required
+                value={currentPin}
+                onChange={(e) => setCurrentPin(e.target.value.replace(/\D/g, '').slice(0, 8))}
+                className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#0A0D12] px-3 py-2 font-mono text-sm tracking-[0.25em] text-slate-100 tabular-nums focus:border-[#38BDF8] focus:outline-none"
+              />
+            </div>
+          ) : (
+            <div>
+              <label className="block text-xs font-medium text-slate-400">Current password</label>
+              <input
+                type="password"
+                required
+                value={pinPassword}
+                onChange={(e) => setPinPassword(e.target.value)}
+                className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#0A0D12] px-3 py-2 text-sm text-slate-100 focus:border-[#38BDF8] focus:outline-none"
+              />
+            </div>
+          )}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="block text-xs font-medium text-slate-400">New PIN (4–8 digits)</label>
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={8}
+                required
+                value={newPin}
+                onChange={(e) => setNewPin(e.target.value.replace(/\D/g, '').slice(0, 8))}
+                className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#0A0D12] px-3 py-2 font-mono text-sm tracking-[0.25em] text-slate-100 tabular-nums focus:border-[#38BDF8] focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-400">Confirm new PIN</label>
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={8}
+                required
+                value={confirmPin}
+                onChange={(e) => setConfirmPin(e.target.value.replace(/\D/g, '').slice(0, 8))}
+                className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#0A0D12] px-3 py-2 font-mono text-sm tracking-[0.25em] text-slate-100 tabular-nums focus:border-[#38BDF8] focus:outline-none"
+              />
+            </div>
+          </div>
+        </div>
+        <button type="submit" className="rounded-lg bg-[#0284C7] px-4 py-2 text-xs font-medium text-white hover:bg-[#0EA5E9]">
+          {hasPin ? 'Update PIN' : 'Save PIN'}
+        </button>
+      </form>
 
       {/* Password Change */}
       <form onSubmit={(e) => void changePassword(e)} className="rounded-xl border border-white/[0.08] bg-[#11161F] p-6 space-y-4">

@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { KeyRound, Plus, Trash2 } from 'lucide-react';
+import { Grid3x3, KeyRound, Plus, Trash2 } from 'lucide-react';
 import { ConfirmModal } from '../../components/ConfirmModal';
 import { ProgressBar } from '../../components/MiniChart';
 import { useToast } from '../../components/Toast';
 import { useAuth } from '../../context/AuthContext';
 import { apiFetch } from '../../lib/api';
+import { AVATAR_COLORS } from '../../lib/avatar';
 import { formatBytes, formatDateTime } from '../../lib/format';
 import type { User } from '../../types/vyntra';
 
@@ -18,10 +19,20 @@ export function UsersPage() {
   const [loading, setLoading] = useState(true);
 
   const [createOpen, setCreateOpen] = useState(false);
-  const [form, setForm] = useState({ username: '', displayName: '', email: '', password: '', role: 'user', quotaGb: '100' });
+  const [form, setForm] = useState({
+    username: '',
+    displayName: '',
+    email: '',
+    password: '',
+    pin: '',
+    avatarColor: AVATAR_COLORS[0] as string,
+    role: 'user',
+    quotaGb: '100',
+  });
 
   const [quotaEdit, setQuotaEdit] = useState<{ user: User; quotaGb: string } | null>(null);
   const [pwReset, setPwReset] = useState<{ user: User; newPassword: string } | null>(null);
+  const [pinReset, setPinReset] = useState<{ user: User; newPin: string } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<User | null>(null);
 
   const load = useCallback(async () => {
@@ -49,12 +60,23 @@ export function UsersPage() {
           displayName: form.displayName.trim() || form.username.trim(),
           email: form.email.trim(),
           password: form.password,
+          pin: form.pin.trim() || undefined,
+          avatarColor: form.avatarColor,
           role: form.role,
           quotaBytes: Math.round(Number(form.quotaGb) * GB),
         }),
       });
       setCreateOpen(false);
-      setForm({ username: '', displayName: '', email: '', password: '', role: 'user', quotaGb: '100' });
+      setForm({
+        username: '',
+        displayName: '',
+        email: '',
+        password: '',
+        pin: '',
+        avatarColor: AVATAR_COLORS[0],
+        role: 'user',
+        quotaGb: '100',
+      });
       notify('Account created.', 'success');
       void load();
     } catch (err) {
@@ -106,6 +128,34 @@ export function UsersPage() {
     }
   };
 
+  const submitResetPin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pinReset) return;
+    if (!/^\d{4,8}$/.test(pinReset.newPin)) {
+      notify('PIN must be 4 to 8 numeric digits.', 'error');
+      return;
+    }
+    try {
+      const res = await apiFetch<{ sessionsRevoked?: boolean }>(
+        `/api/users/${encodeURIComponent(pinReset.user.id)}/reset-pin`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ newPin: pinReset.newPin }),
+        }
+      );
+      setPinReset(null);
+      notify(
+        res.sessionsRevoked
+          ? 'Login PIN updated. All sessions for that user were signed out.'
+          : 'Your login PIN has been updated.',
+        'success'
+      );
+      void load();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'PIN reset failed.', 'error');
+    }
+  };
+
   const handleDelete = async () => {
     if (!deleteTarget) return;
     try {
@@ -148,6 +198,7 @@ export function UsersPage() {
               <th className="px-4 py-3 font-medium">Account</th>
               <th className="px-4 py-3 font-medium">Role</th>
               <th className="px-4 py-3 font-medium">Status</th>
+              <th className="hidden px-4 py-3 font-medium md:table-cell">PIN</th>
               <th className="px-4 py-3 font-medium">Storage quota</th>
               <th className="hidden px-4 py-3 font-medium lg:table-cell">Last login</th>
               <th className="px-4 py-3 text-right font-medium">Actions</th>
@@ -162,6 +213,7 @@ export function UsersPage() {
                 </td>
                 <td className="px-4 py-3 text-xs text-slate-300 capitalize">{u.role}</td>
                 <td className="px-4 py-3 text-xs text-slate-300">{u.is_active === 1 ? 'Active' : 'Disabled'}</td>
+                <td className="hidden px-4 py-3 text-xs text-slate-300 md:table-cell">{u.has_pin ? 'Set' : 'Not set'}</td>
                 <td className="min-w-[180px] px-4 py-3">
                   {u.quota && (
                     <button
@@ -198,6 +250,15 @@ export function UsersPage() {
                       className="text-slate-300 hover:text-white"
                     >
                       {u.is_active === 1 ? 'Disable' : 'Enable'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPinReset({ user: u, newPin: '' })}
+                      className="p-1 text-slate-400 hover:text-white"
+                      title={u.has_pin ? 'Reset PIN' : 'Set PIN'}
+                      aria-label={u.has_pin ? `Reset PIN for ${u.username}` : `Set PIN for ${u.username}`}
+                    >
+                      <Grid3x3 className="h-3.5 w-3.5" />
                     </button>
                     <button
                       type="button"
@@ -270,6 +331,36 @@ export function UsersPage() {
                 onChange={(e) => setForm({ ...form, password: e.target.value })}
                 className="mt-1 w-full rounded-lg border border-white/10 bg-[#0A0D12] px-3 py-2 text-sm text-slate-100"
               />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400">Login PIN (4–8 digits, optional)</label>
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={8}
+                value={form.pin}
+                onChange={(e) => setForm({ ...form, pin: e.target.value.replace(/\D/g, '').slice(0, 8) })}
+                placeholder="••••"
+                className="mt-1 w-full rounded-lg border border-white/10 bg-[#0A0D12] px-3 py-2 font-mono text-sm tracking-[0.25em] text-slate-100 tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400">Avatar color</label>
+              <div className="mt-2 flex flex-wrap gap-2" role="radiogroup" aria-label="Avatar color">
+                {AVATAR_COLORS.map((color) => (
+                  <button
+                    key={color}
+                    type="button"
+                    role="radio"
+                    aria-checked={form.avatarColor === color}
+                    onClick={() => setForm({ ...form, avatarColor: color })}
+                    className={`h-6 w-6 rounded-full ${
+                      form.avatarColor === color ? 'ring-2 ring-white ring-offset-2 ring-offset-[#11161F]' : 'opacity-80 hover:opacity-100'
+                    }`}
+                    style={{ backgroundColor: color }}
+                  />
+                ))}
+              </div>
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
@@ -358,6 +449,38 @@ export function UsersPage() {
               </button>
               <button type="submit" className="rounded-lg bg-[#0284C7] px-4 py-1.5 text-xs font-medium text-white">
                 Reset password
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Reset PIN modal */}
+      {pinReset && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" role="dialog" aria-modal="true">
+          <form onSubmit={(e) => void submitResetPin(e)} className="w-full max-w-sm space-y-4 rounded-xl border border-white/10 bg-[#11161F] p-5">
+            <h3 className="text-base font-semibold text-slate-100">
+              {pinReset.user.has_pin ? 'Reset' : 'Set'} PIN for {pinReset.user.display_name}
+            </h3>
+            <div>
+              <label className="block text-xs text-slate-400">New PIN (4–8 digits)</label>
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={8}
+                required
+                value={pinReset.newPin}
+                onChange={(e) => setPinReset({ ...pinReset, newPin: e.target.value.replace(/\D/g, '').slice(0, 8) })}
+                placeholder="••••"
+                className="mt-1.5 w-full rounded-lg border border-white/10 bg-[#0A0D12] px-3 py-2 font-mono text-sm tracking-[0.25em] text-slate-100 tabular-nums"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setPinReset(null)} className="rounded-lg border border-white/10 px-3 py-1.5 text-xs text-slate-300">
+                Cancel
+              </button>
+              <button type="submit" className="rounded-lg bg-[#0284C7] px-4 py-1.5 text-xs font-medium text-white">
+                Save PIN
               </button>
             </div>
           </form>

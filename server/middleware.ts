@@ -11,6 +11,8 @@ export interface AuthUser {
   role: 'admin' | 'user';
   is_active: number;
   must_change_password: number;
+  has_pin: number;
+  avatar_color: string;
   session_id: string;
 }
 
@@ -37,10 +39,16 @@ export function lookupActiveSession(
   tokenHash?: string
 ): AuthUser | null {
   const sql = sessionId
-    ? `SELECT u.id, u.username, u.display_name, u.email, u.role, u.is_active, u.must_change_password, s.id AS session_id, s.expires_at, s.revoked_at
+    ? `SELECT u.id, u.username, u.display_name, u.email, u.role, u.is_active, u.must_change_password,
+              CASE WHEN u.pin_hash IS NOT NULL AND u.pin_hash != '' THEN 1 ELSE 0 END AS has_pin,
+              COALESCE(u.avatar_color, '') AS avatar_color,
+              s.id AS session_id, s.expires_at, s.revoked_at
        FROM sessions s JOIN users u ON u.id = s.user_id
        WHERE s.id = ? LIMIT 1`
-    : `SELECT u.id, u.username, u.display_name, u.email, u.role, u.is_active, u.must_change_password, s.id AS session_id, s.expires_at, s.revoked_at
+    : `SELECT u.id, u.username, u.display_name, u.email, u.role, u.is_active, u.must_change_password,
+              CASE WHEN u.pin_hash IS NOT NULL AND u.pin_hash != '' THEN 1 ELSE 0 END AS has_pin,
+              COALESCE(u.avatar_color, '') AS avatar_color,
+              s.id AS session_id, s.expires_at, s.revoked_at
        FROM sessions s JOIN users u ON u.id = s.user_id
        WHERE s.token_hash = ? LIMIT 1`;
 
@@ -60,6 +68,8 @@ export function lookupActiveSession(
     role: row.role,
     is_active: row.is_active,
     must_change_password: row.must_change_password,
+    has_pin: row.has_pin === 1 ? 1 : 0,
+    avatar_color: row.avatar_color || '',
     session_id: row.session_id,
   };
 }
@@ -122,7 +132,7 @@ export function createAuthMiddleware(vdb: VyntraDB, cfg: VyntraConfig) {
 
   function verifyScopedTicket(
     req: Request,
-    expectedPurpose: 'stream' | 'download' | 'thumb' | 'cover' | 'subtitle' | 'hls' | 'monitor',
+    expectedPurpose: 'stream' | 'download' | 'thumb' | 'cover' | 'subtitle' | 'hls' | 'monitor' | 'server_file',
     expectedFileId?: string
   ): AuthUser | null {
     // Allow normal Bearer header as well (used by fetch calls / automated tests)

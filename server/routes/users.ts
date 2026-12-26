@@ -3,7 +3,7 @@ import { Router } from 'express';
 import { MAX_ACCOUNTS, type VyntraConfig } from '../config.ts';
 import type { VyntraDB } from '../db.ts';
 import type { createAuthMiddleware } from '../middleware.ts';
-import { hashPassword, newId, resolveSafePath, writeAuditLog } from '../security.ts';
+import { hashPassword, isValidPin, newId, resolveSafePath, sanitizeAvatarColor, writeAuditLog } from '../security.ts';
 import { getUserQuotaSummary } from '../storage.ts';
 
 export function createUsersRouter(
@@ -19,6 +19,8 @@ export function createUsersRouter(
     const rows = vdb.db
       .prepare(
         `SELECT u.id, u.username, u.display_name, u.email, u.role, u.is_active, u.must_change_password,
+                CASE WHEN u.pin_hash IS NOT NULL AND u.pin_hash != '' THEN 1 ELSE 0 END AS has_pin,
+                COALESCE(u.avatar_color, '') AS avatar_color,
                 u.last_login_at, u.created_at, u.updated_at,
                 (SELECT COUNT(*) FROM files f WHERE f.owner_id = u.id AND f.is_trashed = 0) AS file_count
          FROM users u ORDER BY u.created_at ASC`
@@ -31,6 +33,8 @@ export function createUsersRouter(
       role: 'admin' | 'user';
       is_active: number;
       must_change_password: number;
+      has_pin: number;
+      avatar_color: string;
       last_login_at: string | null;
       created_at: string;
       updated_at: string;
@@ -51,6 +55,8 @@ export function createUsersRouter(
     const displayName = String(req.body?.displayName || username).trim();
     const email = String(req.body?.email || '').trim();
     const password = String(req.body?.password || '');
+    const pin = req.body?.pin !== undefined ? String(req.body.pin).trim() : '';
+    const avatarColor = sanitizeAvatarColor(req.body?.avatarColor);
     const role: 'admin' | 'user' = req.body?.role === 'admin' ? 'admin' : 'user';
     const quotaBytes = Number(req.body?.quotaBytes ?? vdb.getIntSetting('default_quota_bytes', cfg.defaultQuotaBytes));
 
@@ -60,6 +66,10 @@ export function createUsersRouter(
     }
     if (password.length < 8 || password.length > 128) {
       res.status(400).json({ error: 'Password must be between 8 and 128 characters.' });
+      return;
+    }
+    if (pin && !isValidPin(pin)) {
+      res.status(400).json({ error: 'PIN must be 4 to 8 numeric digits.' });
       return;
     }
     if (!Number.isFinite(quotaBytes) || quotaBytes < 1024 * 1024) {
@@ -79,12 +89,13 @@ export function createUsersRouter(
         }
         const id = newId();
         const now = new Date().toISOString();
+        const pinHash = pin ? hashPassword(pin) : null;
         vdb.db
           .prepare(
-            `INSERT INTO users (id, username, display_name, email, password_hash, role, is_active, must_change_password, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?, ?)`
+            `INSERT INTO users (id, username, display_name, email, password_hash, pin_hash, avatar_color, role, is_active, must_change_password, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?)`
           )
-          .run(id, username, displayName.slice(0, 80), email.slice(0, 120), hashPassword(password), role, now, now);
+          .run(id, username, displayName.slice(0, 80), email.slice(0, 120), hashPassword(password), pinHash, avatarColor, role, now, now);
 
         vdb.db
           .prepare('INSERT INTO storage_quotas (user_id, quota_bytes, warning_threshold_pct, updated_at) VALUES (?, ?, 85, ?)')
@@ -98,7 +109,7 @@ export function createUsersRouter(
         action: 'user_created',
         targetType: 'user',
         targetId: userId,
-        details: { username, role, quotaBytes: Math.round(quotaBytes) },
+        details: { username, role, quotaBytes: Math.round(quotaBytes), hasPin: Boolean(pin) },
         ipAddress: req.clientIp,
       });
 
@@ -109,6 +120,8 @@ export function createUsersRouter(
         email: email.slice(0, 120),
         role,
         is_active: 1,
+        has_pin: pin ? 1 : 0,
+        avatar_color: avatarColor,
         quota: getUserQuotaSummary(vdb, userId, cfg.defaultQuotaBytes),
       });
     } catch (err) {
@@ -128,9 +141,9 @@ export function createUsersRouter(
   router.patch('/:id', (req, res) => {
     const id = req.params.id;
     const target = vdb.db
-      .prepare('SELECT id, username, display_name, email, role, is_active FROM users WHERE id = ?')
+      .prepare("SELECT id, username, display_name, email, COALESCE(avatar_color, '') AS avatar_color, role, is_active FROM users WHERE id = ?")
       .get(id) as
-      | { id: string; username: string; display_name: string; email: string; role: 'admin' | 'user'; is_active: number }
+      | { id: string; username: string; display_name: string; email: string; avatar_color: string; role: 'admin' | 'user'; is_active: number }
       | undefined;
     if (!target) {
       res.status(404).json({ error: 'Account not found.' });
@@ -139,6 +152,10 @@ export function createUsersRouter(
 
     const displayName = String(req.body?.displayName ?? target.display_name).trim().slice(0, 80);
     const email = String(req.body?.email ?? target.email).trim().slice(0, 120);
+    const avatarColor =
+      req.body?.avatarColor !== undefined
+        ? sanitizeAvatarColor(req.body.avatarColor)
+        : target.avatar_color;
     const role: 'admin' | 'user' = req.body?.role === 'admin' || req.body?.role === 'user' ? req.body.role : target.role;
     const isActive = typeof req.body?.isActive === 'boolean' ? (req.body.isActive ? 1 : 0) : target.is_active;
 
@@ -156,8 +173,8 @@ export function createUsersRouter(
     const now = new Date().toISOString();
     vdb.tx(() => {
       vdb.db
-        .prepare('UPDATE users SET display_name = ?, email = ?, role = ?, is_active = ?, updated_at = ? WHERE id = ?')
-        .run(displayName, email, role, isActive, now, id);
+        .prepare('UPDATE users SET display_name = ?, email = ?, avatar_color = ?, role = ?, is_active = ?, updated_at = ? WHERE id = ?')
+        .run(displayName, email, avatarColor, role, isActive, now, id);
 
       if (isActive === 0) {
         vdb.db.prepare('UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL').run(now, id);
@@ -194,6 +211,7 @@ export function createUsersRouter(
       username: target.username,
       display_name: displayName,
       email,
+      avatar_color: avatarColor,
       role,
       is_active: isActive,
       quota: getUserQuotaSummary(vdb, id, cfg.defaultQuotaBytes),
@@ -232,6 +250,47 @@ export function createUsersRouter(
       ipAddress: req.clientIp,
     });
     res.json({ ok: true });
+  });
+
+  // Set or reset user's login PIN (admin-only)
+  router.post('/:id/reset-pin', (req, res) => {
+    const id = req.params.id;
+    const newPin = String(req.body?.newPin || '').trim();
+    if (!isValidPin(newPin)) {
+      res.status(400).json({ error: 'PIN must be 4 to 8 numeric digits.' });
+      return;
+    }
+    const target = vdb.db.prepare('SELECT id, username FROM users WHERE id = ?').get(id) as
+      | { id: string; username: string }
+      | undefined;
+    if (!target) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+    const now = new Date().toISOString();
+    const sessionsRevoked = target.id !== req.user!.id;
+    vdb.tx(() => {
+      vdb.db
+        .prepare('UPDATE users SET pin_hash = ?, updated_at = ? WHERE id = ?')
+        .run(hashPassword(newPin), now, id);
+      if (sessionsRevoked) {
+        vdb.db.prepare('UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL').run(now, id);
+      } else {
+        vdb.db
+          .prepare('UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND id != ? AND revoked_at IS NULL')
+          .run(now, id, req.user!.session_id);
+      }
+    });
+    writeAuditLog(vdb, {
+      actorUserId: req.user!.id,
+      actorUsername: req.user!.username,
+      action: 'user_pin_reset',
+      targetType: 'user',
+      targetId: id,
+      details: { targetUsername: target.username, sessionsRevoked },
+      ipAddress: req.clientIp,
+    });
+    res.json({ ok: true, has_pin: 1, sessionsRevoked });
   });
 
   // Delete user account (prevents removing last admin)

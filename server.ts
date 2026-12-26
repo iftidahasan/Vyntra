@@ -12,7 +12,9 @@ import { SystemMonitor } from './server/monitoring.ts';
 import { createAdminRouter } from './server/routes/admin.ts';
 import { createAuthRouter } from './server/routes/auth.ts';
 import { createFilesRouter } from './server/routes/files.ts';
+import { createGoogleDriveRouter } from './server/routes/gdrive.ts';
 import { createLibraryRouter } from './server/routes/library.ts';
+import { createServerFilesRouter } from './server/routes/serverFiles.ts';
 import { createStreamingRouter } from './server/routes/streaming.ts';
 import { createTrashRouter } from './server/routes/trash.ts';
 import { createUploadsRouter } from './server/routes/uploads.ts';
@@ -46,10 +48,12 @@ export function createVyntraApp(cfg: VyntraConfig = defaultConfig) {
   app.use('/api/auth', createAuthRouter(vdb, cfg, mw));
   app.use('/api/users', createUsersRouter(vdb, cfg, mw));
   app.use('/api/files', createFilesRouter(vdb, cfg, mw));
+  app.use('/api/server-files', createServerFilesRouter(vdb, cfg, mw));
   app.use('/api/uploads', createUploadsRouter(vdb, cfg, mw));
   app.use('/api/stream', createStreamingRouter(vdb, cfg, mw, transcodes, monitor));
   app.use('/api/library', createLibraryRouter(vdb, cfg, mw));
   app.use('/api/trash', createTrashRouter(vdb, cfg, mw));
+  app.use('/api/admin/gdrive', createGoogleDriveRouter(vdb, cfg, mw));
   app.use('/api/admin', createAdminRouter(vdb, cfg, mw, monitor, backups));
 
   // Unknown API route returns JSON 404

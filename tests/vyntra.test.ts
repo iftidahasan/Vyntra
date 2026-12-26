@@ -7,6 +7,8 @@ import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { createVyntraApp } from '../server.ts';
 import { resolveConfig } from '../server/config.ts';
+import { decryptSecret, encryptSecret } from '../server/security.ts';
+import { ServerPathError, assertSafeStorageRoot } from '../server/serverFilesSecurity.ts';
 
 let tempRoot = '';
 let baseUrl = '';
@@ -389,5 +391,549 @@ describe('Vyntra End-to-End & Security Verification', () => {
       assert.equal(gpu.message, 'No supported GPU detected');
       assert.equal(gpu.utilizationPct, null);
     }
+  });
+
+  it('serves active-only non-private avatar profiles and enforces secure PIN auth flow', async () => {
+    // 1. Public profiles list excludes disabled users ('dave') and exposes NO private fields
+    const profRes = await api('/api/auth/profiles');
+    assert.equal(profRes.status, 200);
+    const profiles = profRes.json.profiles as Array<Record<string, unknown>>;
+    assert.ok(Array.isArray(profiles));
+    assert.equal(profiles.length, 4); // owner, alice, bob, carol (dave is disabled)
+    for (const p of profiles) {
+      const keys = Object.keys(p).sort();
+      assert.deepEqual(keys, ['avatarColor', 'displayName', 'hasPin', 'id']);
+      assert.equal('username' in p, false);
+      assert.equal('email' in p, false);
+      assert.equal('role' in p, false);
+      assert.equal('password_hash' in p, false);
+      assert.equal('pin_hash' in p, false);
+    }
+
+    // 2. Legacy admin account has no PIN yet -> one-time setup with wrong password fails
+    const badSetup = await api('/api/auth/setup-profile-pin', {
+      method: 'POST',
+      body: JSON.stringify({ profileId: adminUserId, password: 'wrong-password', pin: '2468' }),
+    });
+    assert.equal(badSetup.status, 401);
+
+    // One-time setup with correct password succeeds and returns admin session
+    const okSetup = await api('/api/auth/setup-profile-pin', {
+      method: 'POST',
+      body: JSON.stringify({ profileId: adminUserId, password: 'StrongPassword123!', pin: '2468' }),
+    });
+    assert.equal(okSetup.status, 200);
+    assert.equal((okSetup.json.user as { role: string }).role, 'admin');
+    assert.equal((okSetup.json.user as { has_pin: number }).has_pin, 1);
+
+    // Verify PIN is stored hashed with scrypt, NEVER plaintext
+    const row = appCtx.vdb.db.prepare('SELECT pin_hash FROM users WHERE id = ?').get(adminUserId) as { pin_hash: string };
+    assert.ok(row.pin_hash.startsWith('scrypt$'));
+    assert.equal(row.pin_hash.includes('2468'), false);
+
+    // Once configured, setup-profile-pin locks permanently for that profile
+    const repeatSetup = await api('/api/auth/setup-profile-pin', {
+      method: 'POST',
+      body: JSON.stringify({ profileId: adminUserId, password: 'StrongPassword123!', pin: '9999' }),
+    });
+    assert.equal(repeatSetup.status, 409);
+
+    // 3. PIN login succeeds with correct PIN and preserves admin privileges
+    const adminPinLogin = await api('/api/auth/pin-login', {
+      method: 'POST',
+      body: JSON.stringify({ profileId: adminUserId, pin: '2468' }),
+    });
+    assert.equal(adminPinLogin.status, 200);
+    const adminPinToken = String(adminPinLogin.json.token);
+    const adminCheck = await api('/api/users', {}, adminPinToken);
+    assert.equal(adminCheck.status, 200);
+
+    // 4. Rejects wrong PIN and invalid PIN format
+    const badPin = await api('/api/auth/pin-login', {
+      method: 'POST',
+      body: JSON.stringify({ profileId: adminUserId, pin: '1111' }),
+    });
+    assert.equal(badPin.status, 401);
+
+    const malformedPin = await api('/api/auth/pin-login', {
+      method: 'POST',
+      body: JSON.stringify({ profileId: adminUserId, pin: '12ab' }),
+    });
+    assert.equal(malformedPin.status, 400);
+
+    // 5. Disabled user cannot sign in by PIN
+    const usersList = await api('/api/users', {}, adminPinToken);
+    const dave = (usersList.json.users as Array<{ id: string; username: string }>).find((u) => u.username === 'dave')!;
+    const setDavePin = await api(`/api/users/${dave.id}/reset-pin`, {
+      method: 'POST',
+      body: JSON.stringify({ newPin: '5555' }),
+    }, adminPinToken);
+    assert.equal(setDavePin.status, 200);
+    const davePinLogin = await api('/api/auth/pin-login', {
+      method: 'POST',
+      body: JSON.stringify({ profileId: dave.id, pin: '5555' }),
+    });
+    assert.equal(davePinLogin.status, 403);
+
+    // 6. Admin reset-pin updates Alice's PIN and revokes Alice's existing active session
+    const resetAlice = await api(`/api/users/${aliceUserId}/reset-pin`, {
+      method: 'POST',
+      body: JSON.stringify({ newPin: '13579' }),
+    }, adminPinToken);
+    assert.equal(resetAlice.status, 200);
+    assert.equal(resetAlice.json.sessionsRevoked, true);
+
+    const oldAliceSession = await api('/api/auth/me', {}, aliceToken);
+    assert.equal(oldAliceSession.status, 401);
+
+    // Alice signs in with new PIN
+    const alicePinLogin = await api('/api/auth/pin-login', {
+      method: 'POST',
+      body: JSON.stringify({ profileId: aliceUserId, pin: '13579' }),
+    });
+    assert.equal(alicePinLogin.status, 200);
+    const aliceNewToken = String(alicePinLogin.json.token);
+
+    // Standard user cannot reset another user's PIN
+    const aliceAdminReset = await api(`/api/users/${bobUserId}/reset-pin`, {
+      method: 'POST',
+      body: JSON.stringify({ newPin: '9999' }),
+    }, aliceNewToken);
+    assert.equal(aliceAdminReset.status, 403);
+
+    // 7. Self-service PIN change requires valid current PIN
+    const badChangePin = await api('/api/auth/pin', {
+      method: 'POST',
+      body: JSON.stringify({ currentPin: '0000', newPin: '24680' }),
+    }, aliceNewToken);
+    assert.equal(badChangePin.status, 400);
+
+    const okChangePin = await api('/api/auth/pin', {
+      method: 'POST',
+      body: JSON.stringify({ currentPin: '13579', newPin: '24680' }),
+    }, aliceNewToken);
+    assert.equal(okChangePin.status, 200);
+
+    const oldPinFail = await api('/api/auth/pin-login', {
+      method: 'POST',
+      body: JSON.stringify({ profileId: aliceUserId, pin: '13579' }),
+    });
+    assert.equal(oldPinFail.status, 401);
+
+    const newPinOk = await api('/api/auth/pin-login', {
+      method: 'POST',
+      body: JSON.stringify({ profileId: aliceUserId, pin: '24680' }),
+    });
+    assert.equal(newPinOk.status, 200);
+
+    // 8. Per-account rate limiting blocks brute force (429 after 5 failed attempts on bob)
+    const setBobPin = await api(`/api/users/${bobUserId}/reset-pin`, {
+      method: 'POST',
+      body: JSON.stringify({ newPin: '7890' }),
+    }, adminPinToken);
+    assert.equal(setBobPin.status, 200);
+
+    for (let i = 0; i < 5; i++) {
+      const attempt = await api('/api/auth/pin-login', {
+        method: 'POST',
+        body: JSON.stringify({ profileId: bobUserId, pin: `000${i}` }),
+      });
+      assert.equal(attempt.status, 401);
+    }
+    const throttled = await api('/api/auth/pin-login', {
+      method: 'POST',
+      body: JSON.stringify({ profileId: bobUserId, pin: '7890' }),
+    });
+    assert.equal(throttled.status, 429);
+  });
+
+  it('restricts Google Drive strictly to admins and keeps OAuth tokens encrypted server-side', async () => {
+    // 1. Encryption helper round-trips and blocks tampering
+    const secret = 'test-server-encryption-key';
+    const rawToken = 'ya29.fake-test-token-value-1234567890';
+    const enc = encryptSecret(rawToken, secret);
+    assert.ok(enc.startsWith('v1:'));
+    assert.equal(enc.includes(rawToken), false);
+    assert.equal(decryptSecret(enc, secret), rawToken);
+    assert.equal(decryptSecret(enc, 'wrong-key'), null);
+    assert.equal(decryptSecret(`${enc}x`, secret), null);
+
+    // 2. Unauthenticated callers get 401
+    const noAuth = await api('/api/admin/gdrive/accounts');
+    assert.equal(noAuth.status, 401);
+
+    // 3. Regular users get 403 on every Google Drive route (fresh login as standard user carol)
+    const carolLogin = await api('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username: 'carol', password: 'UserPassword123!' }),
+    });
+    assert.equal(carolLogin.status, 200);
+    const carolToken = String(carolLogin.json.token);
+
+    const userList = await api('/api/admin/gdrive/accounts', {}, carolToken);
+    assert.equal(userList.status, 403);
+    const userConnect = await api('/api/admin/gdrive/accounts', {
+      method: 'POST',
+      body: JSON.stringify({ accessToken: rawToken }),
+    }, carolToken);
+    assert.equal(userConnect.status, 403);
+    const userFiles = await api('/api/admin/gdrive/accounts/fake-id-1234/files', {}, carolToken);
+    assert.equal(userFiles.status, 403);
+    const userDisconnect = await api('/api/admin/gdrive/accounts/fake-id-1234', {
+      method: 'DELETE',
+    }, carolToken);
+    assert.equal(userDisconnect.status, 403);
+
+    // 4. Insert two separate encrypted Google Drive accounts directly (unit verification without hitting live Google)
+    const now = new Date().toISOString();
+    const acc1 = 'gdrive_acc_test_1';
+    const acc2 = 'gdrive_acc_test_2';
+    const encToken = encryptSecret(rawToken, secret);
+    // Verify DB stores distinct rows and API never leaks encrypted_access_token
+    appCtx.vdb.db
+      .prepare(
+        `INSERT INTO google_drive_accounts (
+          id, google_user_id, email, display_name, avatar_url, label,
+          encrypted_access_token, token_expires_at, quota_limit_bytes, quota_used_bytes,
+          quota_trash_bytes, status, connected_by, last_synced_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, 0, 'connected', ?, ?, ?, ?)`
+      )
+      .run(acc1, 'gid-1', 'first@gmail.com', 'First Drive', 'Archive', encToken, now, 15000000000, 1200000000, adminUserId, now, now, now);
+    appCtx.vdb.db
+      .prepare(
+        `INSERT INTO google_drive_accounts (
+          id, google_user_id, email, display_name, avatar_url, label,
+          encrypted_access_token, token_expires_at, quota_limit_bytes, quota_used_bytes,
+          quota_trash_bytes, status, connected_by, last_synced_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, 0, 'connected', ?, ?, ?, ?)`
+      )
+      .run(acc2, 'gid-2', 'second@gmail.com', 'Second Drive', 'Media', encToken, now, 100000000000, 5000000000, adminUserId, now, now, now);
+
+    const adminList = await api('/api/admin/gdrive/accounts', {}, adminToken);
+    assert.equal(adminList.status, 200);
+    const list = adminList.json.accounts as Array<Record<string, unknown>>;
+    assert.equal(list.length, 2);
+    for (const acc of list) {
+      assert.equal('encrypted_access_token' in acc, false);
+      assert.equal('accessToken' in acc, false);
+      assert.equal('access_token' in acc, false);
+    }
+
+    // 5. Admin can update friendly label separately per account
+    const patchRes = await api(`/api/admin/gdrive/accounts/${acc1}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ label: 'Personal Backup' }),
+    }, adminToken);
+    assert.equal(patchRes.status, 200);
+    assert.equal((patchRes.json.account as { label: string }).label, 'Personal Backup');
+
+    // 6. Invalid folderId is rejected (prevents query/path injection)
+    const badFolder = await api(`/api/admin/gdrive/accounts/${acc1}/files?folderId=${encodeURIComponent("root' or '1'='1")}`, {}, adminToken);
+    assert.ok(badFolder.status === 400 || badFolder.status === 409);
+
+    // 7. Admin disconnect removes account cleanly
+    const delRes = await api(`/api/admin/gdrive/accounts/${acc1}`, { method: 'DELETE' }, adminToken);
+    assert.equal(delRes.status, 200);
+    const afterList = await api('/api/admin/gdrive/accounts', {}, adminToken);
+    assert.equal((afterList.json.accounts as Array<Record<string, unknown>>).length, 1);
+
+    // Cleanup second test row
+    await api(`/api/admin/gdrive/accounts/${acc2}`, { method: 'DELETE' }, adminToken);
+  });
+
+  it('searches across user files with include/exclude category filters and strict isolation', async () => {
+    const carolLogin = await api('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username: 'carol', password: 'UserPassword123!' }),
+    });
+    assert.equal(carolLogin.status, 200);
+    const carolToken = String(carolLogin.json.token);
+
+    // Search requires authentication
+    const unauth = await api('/api/files/search?q=clip');
+    assert.equal(unauth.status, 401);
+
+    // Carol cannot see Alice's 'clip.mp4'
+    const carolSearch = await api('/api/files/search?q=clip', {}, carolToken);
+    assert.equal(carolSearch.status, 200);
+    assert.equal((carolSearch.json.files as unknown[]).length, 0);
+
+    // Alice finds her own clip.mp4 with accurate group counts
+    const aliceLogin = await api('/api/auth/pin-login', {
+      method: 'POST',
+      body: JSON.stringify({ profileId: aliceUserId, pin: '24680' }),
+    });
+    assert.equal(aliceLogin.status, 200);
+    const aliceFreshToken = String(aliceLogin.json.token);
+
+    const hit = await api('/api/files/search?q=clip', {}, aliceFreshToken);
+    assert.equal(hit.status, 200);
+    const counts = hit.json.counts as Record<string, number>;
+    assert.ok(counts.all >= 1);
+    assert.ok(counts.video >= 1);
+
+    // Include filter: documents returns 0 for 'clip'
+    const docsOnly = await api('/api/files/search?q=clip&category=document', {}, aliceFreshToken);
+    assert.equal(docsOnly.status, 200);
+    assert.equal((docsOnly.json.files as unknown[]).length, 0);
+
+    // Exclude filter: filtering out 'video' hides Alice's video matches
+    const excludeVideo = await api('/api/files/search?q=clip&exclude=video', {}, aliceFreshToken);
+    assert.equal(excludeVideo.status, 200);
+    assert.equal((excludeVideo.json.files as unknown[]).length, 0);
+  });
+
+  it('enforces Server File Manager permissions, CRUD, quotas, path confinement, and symlink blocking', async () => {
+    const carolLogin = await api('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username: 'carol', password: 'UserPassword123!' }),
+    });
+    assert.equal(carolLogin.status, 200);
+    const carolToken = String(carolLogin.json.token);
+    const carolId = String((carolLogin.json.user as { id: string }).id);
+
+    // 1. Unauthenticated requests rejected
+    assert.equal((await api('/api/server-files/overview')).status, 401);
+    assert.equal((await api('/api/server-files/browse?scope=server')).status, 401);
+
+    // 2. Standard user cannot access admin designated server storage or see admin metadata
+    assert.equal((await api('/api/server-files/browse?scope=server', {}, carolToken)).status, 403);
+    const carolOverview = await api('/api/server-files/overview', {}, carolToken);
+    assert.equal(carolOverview.status, 200);
+    assert.equal(carolOverview.json.isAdmin, false);
+    assert.equal('storage' in carolOverview.json, false);
+    assert.equal('users' in carolOverview.json, false);
+    assert.ok(carolOverview.json.myQuota);
+
+    // 3. Admin overview exposes designated storage, user quotas, and protection rules
+    const adminOverview = await api('/api/server-files/overview', {}, adminToken);
+    assert.equal(adminOverview.status, 200);
+    assert.equal(adminOverview.json.isAdmin, true);
+    assert.ok(adminOverview.json.storage);
+    assert.ok(Array.isArray(adminOverview.json.users));
+    assert.ok((adminOverview.json.users as unknown[]).length >= 2);
+
+    // 4. Protected Linux system / app / credential paths cannot be designated as storage root
+    const badCfg = resolveConfig({
+      dataDir: tempRoot,
+      storageDir: path.join(tempRoot, 'storage'),
+      backupsDir: path.join(tempRoot, 'backups'),
+      dbPath: path.join(tempRoot, 'vyntra.db'),
+    });
+    for (const forbidden of ['/etc', '/proc', '/sys', '/var/log', process.cwd(), badCfg.backupsDir, badCfg.usersDir]) {
+      assert.throws(() => assertSafeStorageRoot(forbidden, badCfg), ServerPathError);
+    }
+
+    // 5. Admin creates folder, uploads file, downloads via ticket, renames, moves, and deletes
+    const mk = await api('/api/server-files/folder', {
+      method: 'POST',
+      body: JSON.stringify({ scope: 'server', parentPath: '', name: 'Projects' }),
+    }, adminToken);
+    assert.equal(mk.status, 201);
+
+    const payload = Buffer.from('Vyntra Server File Manager OK');
+    const upRes = await fetch(`${baseUrl}/api/server-files/upload?scope=server&path=Projects&filename=readme.txt`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/octet-stream' },
+      body: payload,
+    });
+    assert.equal(upRes.status, 201);
+
+    const ticketRes = await api('/api/server-files/download-ticket', {
+      method: 'POST',
+      body: JSON.stringify({ scope: 'server', path: 'Projects/readme.txt' }),
+    }, adminToken);
+    assert.equal(ticketRes.status, 200);
+    const dlRes = await fetch(
+      `${baseUrl}/api/server-files/download?scope=server&path=${encodeURIComponent('Projects/readme.txt')}&ticket=${encodeURIComponent(String(ticketRes.json.ticket))}`
+    );
+    assert.equal(dlRes.status, 200);
+    assert.equal(dlRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(await dlRes.text(), 'Vyntra Server File Manager OK');
+
+    const ren = await api('/api/server-files/rename', {
+      method: 'PATCH',
+      body: JSON.stringify({ scope: 'server', path: 'Projects/readme.txt', newName: 'notes.txt' }),
+    }, adminToken);
+    assert.equal(ren.status, 200);
+
+    const mv = await api('/api/server-files/move', {
+      method: 'POST',
+      body: JSON.stringify({ scope: 'server', path: 'Projects/notes.txt', destinationDir: '' }),
+    }, adminToken);
+    assert.equal(mv.status, 200);
+
+    const del = await api('/api/server-files/item?scope=server&path=notes.txt', { method: 'DELETE' }, adminToken);
+    assert.equal(del.status, 200);
+
+    // 6. Path traversal & protected filenames strictly blocked
+    const traversalSamples = [
+      '../../etc/passwd',
+      '../users',
+      '..\\secret.txt',
+      '%2e%2e%2f.env',
+      '.env',
+      '.env.production',
+      'vyntra.db',
+      'id_rsa',
+      'server.key',
+    ];
+    for (const badPath of traversalSamples) {
+      const r = await api(`/api/server-files/browse?scope=server&path=${encodeURIComponent(badPath)}`, {}, adminToken);
+      assert.equal(r.status, 403, `Expected 403 for traversal/protected path: ${badPath}, got ${r.status}`);
+    }
+
+    // 7. Symlinks inside sharedStorageDir are hidden and blocked from access
+    const sharedRoot = path.join(tempRoot, 'storage', 'shared');
+    const outsideSecret = path.join(tempRoot, 'outside-secret.txt');
+    fs.writeFileSync(outsideSecret, 'TOP SECRET');
+    const symlinkPath = path.join(sharedRoot, 'escape-link.txt');
+    fs.symlinkSync(outsideSecret, symlinkPath);
+
+    const listAfterLink = await api('/api/server-files/browse?scope=server', {}, adminToken);
+    assert.equal(listAfterLink.status, 200);
+    const listedNames = (listAfterLink.json.files as Array<{ name: string }>).map((f) => f.name);
+    assert.equal(listedNames.includes('escape-link.txt'), false);
+
+    const linkDl = await api('/api/server-files/download?scope=server&path=escape-link.txt', {}, adminToken);
+    assert.equal(linkDl.status, 403);
+    fs.unlinkSync(symlinkPath);
+    fs.unlinkSync(outsideSecret);
+
+    // 8. Shared folders enforce per-user read / read_write permissions & block escapes
+    const shareRes = await api('/api/server-files/shared-folders', {
+      method: 'POST',
+      body: JSON.stringify({ name: 'Team Docs', description: 'Shared workspace' }),
+    }, adminToken);
+    assert.equal(shareRes.status, 201);
+    const shareId = String((shareRes.json.sharedFolder as { id: string }).id);
+
+    const adminShareUp = await fetch(
+      `${baseUrl}/api/server-files/upload?scope=shared&sharedFolderId=${encodeURIComponent(shareId)}&filename=handbook.txt`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/octet-stream' },
+        body: Buffer.from('Team Handbook'),
+      }
+    );
+    assert.equal(adminShareUp.status, 201);
+
+    // Carol cannot access before grant
+    assert.equal(
+      (await api(`/api/server-files/browse?scope=shared&sharedFolderId=${shareId}`, {}, carolToken)).status,
+      403
+    );
+
+    // Grant Carol read-only access
+    const grantRead = await api(`/api/server-files/shared-folders/${shareId}/permissions`, {
+      method: 'PUT',
+      body: JSON.stringify({ userId: carolId, permission: 'read' }),
+    }, adminToken);
+    assert.equal(grantRead.status, 200);
+
+    const carolBrowseRead = await api(`/api/server-files/browse?scope=shared&sharedFolderId=${shareId}`, {}, carolToken);
+    assert.equal(carolBrowseRead.status, 200);
+    assert.equal(carolBrowseRead.json.permission, 'read');
+    assert.equal((carolBrowseRead.json.files as Array<{ name: string }>).length, 1);
+
+    // Read-only denies write mutations
+    assert.equal(
+      (
+        await api('/api/server-files/folder', {
+          method: 'POST',
+          body: JSON.stringify({ scope: 'shared', sharedFolderId: shareId, name: 'BlockedDir' }),
+        }, carolToken)
+      ).status,
+      403
+    );
+    assert.equal(
+      (
+        await api(`/api/server-files/item?scope=shared&sharedFolderId=${shareId}&path=handbook.txt`, {
+          method: 'DELETE',
+        }, carolToken)
+      ).status,
+      403
+    );
+
+    // Traversal out of shared folder into sibling server storage is blocked
+    assert.equal(
+      (await api(`/api/server-files/browse?scope=shared&sharedFolderId=${shareId}&path=${encodeURIComponent('../Projects')}`, {}, carolToken)).status,
+      403
+    );
+
+    // Upgrade Carol to read_write -> can create, upload, rename, move, delete inside shared folder
+    const grantWrite = await api(`/api/server-files/shared-folders/${shareId}/permissions`, {
+      method: 'PUT',
+      body: JSON.stringify({ userId: carolId, permission: 'read_write' }),
+    }, adminToken);
+    assert.equal(grantWrite.status, 200);
+
+    assert.equal(
+      (
+        await api('/api/server-files/folder', {
+          method: 'POST',
+          body: JSON.stringify({ scope: 'shared', sharedFolderId: shareId, name: 'CarolNotes' }),
+        }, carolToken)
+      ).status,
+      201
+    );
+    const carolUp = await fetch(
+      `${baseUrl}/api/server-files/upload?scope=shared&sharedFolderId=${shareId}&filename=note.txt`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${carolToken}`, 'Content-Type': 'application/octet-stream' },
+        body: Buffer.from('Hello team'),
+      }
+    );
+    assert.equal(carolUp.status, 201);
+    assert.equal(
+      (
+        await api('/api/server-files/rename', {
+          method: 'PATCH',
+          body: JSON.stringify({ scope: 'shared', sharedFolderId: shareId, path: 'note.txt', newName: 'note2.txt' }),
+        }, carolToken)
+      ).status,
+      200
+    );
+    assert.equal(
+      (
+        await api('/api/server-files/move', {
+          method: 'POST',
+          body: JSON.stringify({ scope: 'shared', sharedFolderId: shareId, path: 'note2.txt', destinationDir: 'CarolNotes' }),
+        }, carolToken)
+      ).status,
+      200
+    );
+    assert.equal(
+      (
+        await api(`/api/server-files/item?scope=shared&sharedFolderId=${shareId}&path=CarolNotes/note2.txt`, {
+          method: 'DELETE',
+        }, carolToken)
+      ).status,
+      200
+    );
+
+    // Deleting a directory that is registered as a shared folder is blocked until unshared
+    assert.equal(
+      (await api('/api/server-files/item?scope=server&path=Team%20Docs', { method: 'DELETE' }, adminToken)).status,
+      409
+    );
+
+    // Revoke Carol -> immediate 403
+    assert.equal(
+      (await api(`/api/server-files/shared-folders/${shareId}/permissions/${carolId}`, { method: 'DELETE' }, adminToken)).status,
+      200
+    );
+    assert.equal(
+      (await api(`/api/server-files/browse?scope=shared&sharedFolderId=${shareId}`, {}, carolToken)).status,
+      403
+    );
+
+    // Unshare preserves underlying files on disk
+    assert.equal(
+      (await api(`/api/server-files/shared-folders/${shareId}`, { method: 'DELETE' }, adminToken)).status,
+      200
+    );
+    assert.equal(fs.existsSync(path.join(sharedRoot, 'Team Docs', 'handbook.txt')), true);
   });
 });

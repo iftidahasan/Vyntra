@@ -11,6 +11,7 @@ export interface VyntraConfig {
   host: string;
   dataDir: string;
   storageDir: string;
+  sharedStorageDir: string;
   usersDir: string;
   thumbnailsDir: string;
   transcodedDir: string;
@@ -20,6 +21,7 @@ export interface VyntraConfig {
   dbPath: string;
   migrationsDir: string;
   sessionSecret: string;
+  tokenEncryptionKey: string;
   adminPasscodeEnv: string;
   sessionTtlHours: number;
   maxConcurrentTranscodes: number;
@@ -48,6 +50,9 @@ export function resolveConfig(overrides: Partial<VyntraConfig> = {}): VyntraConf
     host: overrides.host || process.env.VYNTRA_HOST || '0.0.0.0',
     dataDir,
     storageDir,
+    sharedStorageDir: path.resolve(
+      overrides.sharedStorageDir || process.env.VYNTRA_SHARED_STORAGE_DIR || path.join(storageDir, 'shared')
+    ),
     usersDir: path.join(storageDir, 'users'),
     thumbnailsDir: path.join(storageDir, 'thumbnails'),
     transcodedDir: path.join(storageDir, 'transcoded'),
@@ -57,6 +62,10 @@ export function resolveConfig(overrides: Partial<VyntraConfig> = {}): VyntraConf
     dbPath,
     migrationsDir: path.resolve(overrides.migrationsDir || path.join(cwd, 'migrations')),
     sessionSecret: overrides.sessionSecret || cachedSecret,
+    tokenEncryptionKey:
+      overrides.tokenEncryptionKey ||
+      process.env.VYNTRA_TOKEN_ENCRYPTION_KEY?.trim() ||
+      `vyntra-gdrive:${overrides.sessionSecret || cachedSecret}`,
     adminPasscodeEnv: overrides.adminPasscodeEnv ?? (process.env.VYNTRA_ADMIN_PASSCODE?.trim() || ''),
     sessionTtlHours: Number(overrides.sessionTtlHours ?? process.env.VYNTRA_SESSION_TTL_HOURS ?? 168),
     maxConcurrentTranscodes: Math.max(1, Number(overrides.maxConcurrentTranscodes ?? process.env.VYNTRA_MAX_CONCURRENT_TRANSCODES ?? 1)),
@@ -75,6 +84,7 @@ export function ensureDirectories(config: VyntraConfig): void {
   const dirs = [
     config.dataDir,
     config.storageDir,
+    config.sharedStorageDir,
     config.usersDir,
     config.thumbnailsDir,
     config.transcodedDir,

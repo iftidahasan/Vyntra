@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AppShell } from './components/AppShell';
+import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { PhotoViewerModal } from './components/PhotoViewerModal';
 import { ToastProvider } from './components/Toast';
 import { VideoPlayerModal } from './components/VideoPlayerModal';
@@ -13,11 +14,13 @@ import { HistoryPage } from './pages/HistoryPage';
 import { HomePage } from './pages/HomePage';
 import { MediaLibraryPage } from './pages/MediaLibraryPage';
 import { PlaylistsPage } from './pages/PlaylistsPage';
+import { ServerFilesPage } from './pages/ServerFilesPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { TrashPage } from './pages/TrashPage';
 import { AdminOverviewPage } from './pages/admin/AdminOverviewPage';
 import { AuditLogsPage } from './pages/admin/AuditLogsPage';
 import { BackupsPage } from './pages/admin/BackupsPage';
+import { GoogleDrivePage } from './pages/admin/GoogleDrivePage';
 import { MonitoringPage } from './pages/admin/MonitoringPage';
 import { StorageAdminPage } from './pages/admin/StorageAdminPage';
 import { SystemSettingsPage } from './pages/admin/SystemSettingsPage';
@@ -27,8 +30,34 @@ import type { AppRoute, FileItem } from './types/vyntra';
 function VyntraWorkspace() {
   const { user, loading } = useAuth();
   const [route, setRoute] = useState<AppRoute>('home');
+  const [searchOpen, setSearchOpen] = useState(false);
   const [activeVideo, setActiveVideo] = useState<{ item: FileItem; list: FileItem[] } | null>(null);
   const [activePhotos, setActivePhotos] = useState<{ items: FileItem[]; index: number } | null>(null);
+
+  useEffect(() => {
+    if (!user) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isEditable =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen((prev) => !prev);
+        return;
+      }
+      if (e.key === '/' && !isEditable && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        setSearchOpen(true);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [user]);
 
   if (loading) {
     return (
@@ -60,7 +89,7 @@ function VyntraWorkspace() {
   const effectiveRoute: AppRoute = route.startsWith('admin-') && !isAdmin ? 'home' : route;
 
   return (
-    <AppShell route={effectiveRoute} onNavigate={setRoute}>
+    <AppShell route={effectiveRoute} onNavigate={setRoute} onOpenSearch={() => setSearchOpen(true)}>
       {effectiveRoute === 'home' && (
         <HomePage onPlayVideo={handlePlayVideo} onOpenPhotos={handleOpenPhotos} onNavigate={setRoute} />
       )}
@@ -79,6 +108,9 @@ function VyntraWorkspace() {
       {effectiveRoute === 'files' && (
         <FilesPage onPlayVideo={handlePlayVideo} onOpenPhotos={handleOpenPhotos} />
       )}
+      {effectiveRoute === 'server-files' && (
+        <ServerFilesPage onPlayVideo={handlePlayVideo} onOpenPhotos={handleOpenPhotos} />
+      )}
       {effectiveRoute === 'favorites' && (
         <FavoritesPage onPlayVideo={handlePlayVideo} onOpenPhotos={handleOpenPhotos} />
       )}
@@ -90,6 +122,7 @@ function VyntraWorkspace() {
       {effectiveRoute === 'admin-overview' && <AdminOverviewPage onNavigate={setRoute} />}
       {effectiveRoute === 'admin-users' && <UsersPage />}
       {effectiveRoute === 'admin-storage' && <StorageAdminPage />}
+      {effectiveRoute === 'admin-gdrive' && <GoogleDrivePage />}
       {effectiveRoute === 'admin-monitoring' && <MonitoringPage />}
       {effectiveRoute === 'admin-backups' && <BackupsPage />}
       {effectiveRoute === 'admin-settings' && <SystemSettingsPage />}
@@ -111,6 +144,14 @@ function VyntraWorkspace() {
           onClose={() => setActivePhotos(null)}
         />
       )}
+
+      <GlobalSearchModal
+        open={searchOpen}
+        onClose={() => setSearchOpen(false)}
+        onPlayVideo={handlePlayVideo}
+        onOpenPhotos={handleOpenPhotos}
+        onNavigate={setRoute}
+      />
     </AppShell>
   );
 }

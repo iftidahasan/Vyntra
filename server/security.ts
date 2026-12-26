@@ -41,6 +41,62 @@ export function timingSafeEqualString(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+export const ALLOWED_AVATAR_COLORS = [
+  '#0284C7',
+  '#0D9488',
+  '#4F46E5',
+  '#7C3AED',
+  '#D97706',
+  '#E11D48',
+  '#475569',
+] as const;
+
+export function isValidPin(pin: string): boolean {
+  return /^\d{4,8}$/.test(pin);
+}
+
+export function sanitizeAvatarColor(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  const match = ALLOWED_AVATAR_COLORS.find((c) => c.toLowerCase() === trimmed.toLowerCase());
+  return match || '';
+}
+
+function deriveEncryptionKey(secret: string): Buffer {
+  return crypto.createHash('sha256').update(secret).digest();
+}
+
+export function encryptSecret(plaintext: string, secret: string): string {
+  const key = deriveEncryptionKey(secret);
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const ciphertext = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `v1:${iv.toString('base64')}:${tag.toString('base64')}:${ciphertext.toString('base64')}`;
+}
+
+export function decryptSecret(encoded: string, secret: string): string | null {
+  if (!encoded || typeof encoded !== 'string') return null;
+  const parts = encoded.split(':');
+  if (parts.length !== 4 || parts[0] !== 'v1') return null;
+  try {
+    const key = deriveEncryptionKey(secret);
+    const iv = Buffer.from(parts[1], 'base64');
+    const tag = Buffer.from(parts[2], 'base64');
+    const ciphertext = Buffer.from(parts[3], 'base64');
+    if (iv.length !== 12 || tag.length !== 16) return null;
+    if (iv.toString('base64') !== parts[1] || tag.toString('base64') !== parts[2] || ciphertext.toString('base64') !== parts[3]) {
+      return null;
+    }
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(tag);
+    const plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    return plain.toString('utf8');
+  } catch {
+    return null;
+  }
+}
+
 export function generateOpaqueToken(): string {
   return crypto.randomBytes(32).toString('hex');
 }
@@ -94,7 +150,7 @@ export interface StreamTicketPayload {
   uid: string;
   sid: string;
   fid: string;
-  purpose: 'stream' | 'download' | 'thumb' | 'cover' | 'subtitle' | 'hls' | 'monitor';
+  purpose: 'stream' | 'download' | 'thumb' | 'cover' | 'subtitle' | 'hls' | 'monitor' | 'server_file';
   exp: number;
 }
 
