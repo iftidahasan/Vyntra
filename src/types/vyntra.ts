@@ -164,6 +164,34 @@ export interface TrashItem {
   deleted_at: string;
 }
 
+export type ExternalVideoCategory =
+  | 'movie'
+  | 'tutorial'
+  | 'music'
+  | 'documentary'
+  | 'gaming'
+  | 'other';
+
+export interface ExternalVideoItem {
+  id: string;
+  owner_id: string;
+  owner_name?: string;
+  provider: 'youtube';
+  video_id: string;
+  canonical_url: string;
+  embed_url: string;
+  thumbnail_url: string;
+  title: string;
+  notes: string;
+  category: ExternalVideoCategory;
+  start_seconds: number;
+  is_favorite: number;
+  is_shared: number;
+  created_at: string;
+  updated_at: string;
+}
+
+
 export interface MonitoringSnapshot {
   timestamp: string;
   cpu: {

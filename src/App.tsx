@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react';
 import { AppShell } from './components/AppShell';
+import { ExternalVideoPlayerModal } from './components/ExternalVideoPlayerModal';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { PhotoViewerModal } from './components/PhotoViewerModal';
-import { ToastProvider } from './components/Toast';
+import { ToastProvider, useToast } from './components/Toast';
 import { VideoPlayerModal } from './components/VideoPlayerModal';
 import { AudioPlayerProvider } from './context/AudioPlayerContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { UploadProvider } from './context/UploadContext';
+import { apiFetch } from './lib/api';
 import { AuthPage } from './pages/AuthPage';
 import { FavoritesPage } from './pages/FavoritesPage';
 import { FilesPage } from './pages/FilesPage';
@@ -25,13 +27,19 @@ import { MonitoringPage } from './pages/admin/MonitoringPage';
 import { StorageAdminPage } from './pages/admin/StorageAdminPage';
 import { SystemSettingsPage } from './pages/admin/SystemSettingsPage';
 import { UsersPage } from './pages/admin/UsersPage';
-import type { AppRoute, FileItem } from './types/vyntra';
+import type { AppRoute, ExternalVideoItem, FileItem } from './types/vyntra';
 
 function VyntraWorkspace() {
   const { user, loading } = useAuth();
+  const { notify } = useToast();
   const [route, setRoute] = useState<AppRoute>('home');
   const [searchOpen, setSearchOpen] = useState(false);
   const [activeVideo, setActiveVideo] = useState<{ item: FileItem; list: FileItem[] } | null>(null);
+  const [activeExternalVideo, setActiveExternalVideo] = useState<{
+    item: ExternalVideoItem;
+    list: ExternalVideoItem[];
+  } | null>(null);
+  const [updatedExternalItem, setUpdatedExternalItem] = useState<ExternalVideoItem | null>(null);
   const [activePhotos, setActivePhotos] = useState<{ items: FileItem[]; index: number } | null>(null);
 
   useEffect(() => {
@@ -75,6 +83,33 @@ function VyntraWorkspace() {
     setActiveVideo({ item, list });
   };
 
+  const handlePlayExternal = (item: ExternalVideoItem, list: ExternalVideoItem[] = []) => {
+    setActiveExternalVideo({ item, list: list.length ? list : [item] });
+  };
+
+  const handleToggleExternalFavorite = async (item: ExternalVideoItem) => {
+    try {
+      const res = await apiFetch<{ item: ExternalVideoItem }>(
+        `/api/external-videos/${encodeURIComponent(item.id)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ isFavorite: !item.is_favorite }),
+        }
+      );
+      setUpdatedExternalItem(res.item);
+      setActiveExternalVideo((prev) =>
+        prev
+          ? {
+              item: res.item,
+              list: prev.list.map((x) => (x.id === res.item.id ? res.item : x)),
+            }
+          : prev
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not update favorite.', 'error');
+    }
+  };
+
   const handleOpenPhotos = (items: FileItem[], index: number) => {
     setActivePhotos({ items, index });
   };
@@ -94,7 +129,13 @@ function VyntraWorkspace() {
         <HomePage onPlayVideo={handlePlayVideo} onOpenPhotos={handleOpenPhotos} onNavigate={setRoute} />
       )}
       {effectiveRoute === 'videos' && (
-        <MediaLibraryPage mode="videos" onPlayVideo={handlePlayVideo} onOpenPhotos={handleOpenPhotos} />
+        <MediaLibraryPage
+          mode="videos"
+          onPlayVideo={handlePlayVideo}
+          onPlayExternal={handlePlayExternal}
+          updatedExternalItem={updatedExternalItem}
+          onOpenPhotos={handleOpenPhotos}
+        />
       )}
       {effectiveRoute === 'tv' && (
         <MediaLibraryPage mode="tv" onPlayVideo={handlePlayVideo} onOpenPhotos={handleOpenPhotos} />
@@ -134,6 +175,21 @@ function VyntraWorkspace() {
           nextItem={currentNextVideo}
           onPlayNext={(nextItem) => setActiveVideo({ item: nextItem, list: activeVideo.list })}
           onClose={() => setActiveVideo(null)}
+        />
+      )}
+
+      {activeExternalVideo && (
+        <ExternalVideoPlayerModal
+          item={activeExternalVideo.item}
+          list={activeExternalVideo.list}
+          canToggleFavorite={
+            activeExternalVideo.item.owner_id === user.id || user.role === 'admin'
+          }
+          onSelect={(nextItem) =>
+            setActiveExternalVideo({ item: nextItem, list: activeExternalVideo.list })
+          }
+          onToggleFavorite={handleToggleExternalFavorite}
+          onClose={() => setActiveExternalVideo(null)}
         />
       )}
 

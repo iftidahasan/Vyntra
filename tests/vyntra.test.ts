@@ -7,6 +7,7 @@ import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { createVyntraApp } from '../server.ts';
 import { resolveConfig } from '../server/config.ts';
+import { parseYouTubeSource } from '../server/externalVideos.ts';
 import { decryptSecret, encryptSecret } from '../server/security.ts';
 import { ServerPathError, assertSafeStorageRoot } from '../server/serverFilesSecurity.ts';
 
@@ -935,5 +936,156 @@ describe('Vyntra End-to-End & Security Verification', () => {
       200
     );
     assert.equal(fs.existsSync(path.join(sharedRoot, 'Team Docs', 'handbook.txt')), true);
+  });
+
+  it('15. external videos strictly validate YouTube URLs/iframes and enforce auth & ownership', async () => {
+    const validInputs = [
+      'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      'https://youtu.be/dQw4w9WgXcQ?t=1m30s',
+      'https://www.youtube.com/shorts/dQw4w9WgXcQ',
+      'https://www.youtube.com/live/dQw4w9WgXcQ',
+      'https://www.youtube.com/embed/dQw4w9WgXcQ?start=90',
+      'https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?start=90',
+      '<iframe width="560" height="315" src="https://www.youtube.com/embed/dQw4w9WgXcQ?start=90&amp;si=abc" frameborder="0" allowfullscreen></iframe>',
+    ];
+    for (const input of validInputs) {
+      const parsed = parseYouTubeSource(input);
+      assert.ok(parsed, `Expected valid YouTube input: ${input}`);
+      assert.equal(parsed.videoId, 'dQw4w9WgXcQ');
+      assert.equal(parsed.thumbnailUrl, 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg');
+      assert.ok(parsed.embedUrl.startsWith('https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ'));
+    }
+
+    const parsedWithStart = parseYouTubeSource('https://youtu.be/dQw4w9WgXcQ?t=1m30s');
+    assert.equal(parsedWithStart?.startSeconds, 90);
+
+    const invalidInputs = [
+      '',
+      'javascript:alert(1)',
+      'https://evil.example/embed/dQw4w9WgXcQ',
+      '<iframe src="https://evil.example/embed/dQw4w9WgXcQ"></iframe>',
+      '<script>alert(1)</script>',
+      'https://www.youtube.com/watch?v=short',
+      'https://www.youtube-nocookie.com/watch?v=dQw4w9WgXcQ',
+    ];
+    for (const bad of invalidInputs) {
+      assert.equal(parseYouTubeSource(bad), null, `Expected rejected input: ${bad}`);
+    }
+
+    const carolLogin = await api('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username: 'carol', password: 'UserPassword123!' }),
+    });
+    assert.equal(carolLogin.status, 200);
+    const carolToken = String(carolLogin.json.token);
+
+    // Requires authentication
+    assert.equal((await api('/api/external-videos')).status, 401);
+
+    // Rejects invalid embed URL/HTML
+    assert.equal(
+      (
+        await api(
+          '/api/external-videos',
+          { method: 'POST', body: JSON.stringify({ url: '<iframe src="https://evil.example/x"></iframe>' }) },
+          carolToken
+        )
+      ).status,
+      400
+    );
+
+    // Valid iframe snippet creates sanitized record; non-admin cannot force isShared
+    const created = await api(
+      '/api/external-videos',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          url: '<iframe src="https://www.youtube.com/embed/dQw4w9WgXcQ?start=42"></iframe>',
+          title: 'Demo Talk',
+          category: 'tutorial',
+          notes: 'Useful walkthrough',
+          isShared: true,
+        }),
+      },
+      carolToken
+    );
+    assert.equal(created.status, 201);
+    const createdItem = created.json.item as Record<string, unknown>;
+    const carolExtId = String(createdItem.id);
+    assert.equal(createdItem.embed_url, 'https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?start=42');
+    assert.equal(createdItem.start_seconds, 42);
+    assert.equal(createdItem.is_shared, 0);
+
+    // Duplicate for same user is rejected
+    assert.equal(
+      (
+        await api(
+          '/api/external-videos',
+          { method: 'POST', body: JSON.stringify({ url: 'https://youtu.be/dQw4w9WgXcQ' }) },
+          carolToken
+        )
+      ).status,
+      409
+    );
+
+    // Admin adds a shared video visible to Carol, but Carol cannot edit/delete it
+    const adminCreated = await api(
+      '/api/external-videos',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          url: 'https://www.youtube.com/watch?v=M7lc1UVf-VE',
+          title: 'Shared API Demo',
+          category: 'documentary',
+          isShared: true,
+        }),
+      },
+      adminToken
+    );
+    assert.equal(adminCreated.status, 201);
+    const sharedExtId = String((adminCreated.json.item as Record<string, unknown>).id);
+    assert.equal((adminCreated.json.item as Record<string, unknown>).is_shared, 1);
+
+    const carolList = await api('/api/external-videos?q=Shared', {}, carolToken);
+    assert.equal(carolList.status, 200);
+    assert.equal((carolList.json.items as Array<Record<string, unknown>>).length, 1);
+
+    assert.equal(
+      (
+        await api(
+          `/api/external-videos/${sharedExtId}`,
+          { method: 'PATCH', body: JSON.stringify({ title: 'Tampered' }) },
+          carolToken
+        )
+      ).status,
+      403
+    );
+    assert.equal(
+      (await api(`/api/external-videos/${sharedExtId}`, { method: 'DELETE' }, carolToken)).status,
+      403
+    );
+
+    // Owner can update favorite, category, and delete their own entry
+    const updated = await api(
+      `/api/external-videos/${carolExtId}`,
+      { method: 'PATCH', body: JSON.stringify({ title: 'Updated Talk', isFavorite: true, category: 'music' }) },
+      carolToken
+    );
+    assert.equal(updated.status, 200);
+    assert.equal((updated.json.item as Record<string, unknown>).is_favorite, 1);
+    assert.equal((updated.json.item as Record<string, unknown>).category, 'music');
+
+    const favList = await api('/api/external-videos?favorites=1&category=music', {}, carolToken);
+    assert.equal(favList.status, 200);
+    assert.equal((favList.json.items as Array<Record<string, unknown>>).length, 1);
+
+    assert.equal(
+      (await api(`/api/external-videos/${carolExtId}`, { method: 'DELETE' }, carolToken)).status,
+      200
+    );
+    assert.equal(
+      (await api(`/api/external-videos/${sharedExtId}`, { method: 'DELETE' }, adminToken)).status,
+      200
+    );
   });
 });

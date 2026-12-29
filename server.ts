@@ -11,6 +11,7 @@ import { createAuthMiddleware } from './server/middleware.ts';
 import { SystemMonitor } from './server/monitoring.ts';
 import { createAdminRouter } from './server/routes/admin.ts';
 import { createAuthRouter } from './server/routes/auth.ts';
+import { createExternalVideosRouter } from './server/routes/externalVideos.ts';
 import { createFilesRouter } from './server/routes/files.ts';
 import { createGoogleDriveRouter } from './server/routes/gdrive.ts';
 import { createLibraryRouter } from './server/routes/library.ts';
@@ -52,6 +53,7 @@ export function createVyntraApp(cfg: VyntraConfig = defaultConfig) {
   app.use('/api/uploads', createUploadsRouter(vdb, cfg, mw));
   app.use('/api/stream', createStreamingRouter(vdb, cfg, mw, transcodes, monitor));
   app.use('/api/library', createLibraryRouter(vdb, cfg, mw));
+  app.use('/api/external-videos', createExternalVideosRouter(vdb, cfg, mw));
   app.use('/api/trash', createTrashRouter(vdb, cfg, mw));
   app.use('/api/admin/gdrive', createGoogleDriveRouter(vdb, cfg, mw));
   app.use('/api/admin', createAdminRouter(vdb, cfg, mw, monitor, backups));

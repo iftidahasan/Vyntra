@@ -1,20 +1,29 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Disc3, Heart, ListPlus, Play, Search, Shuffle, User as UserIcon } from 'lucide-react';
+import { Disc3, Film, Heart, ListPlus, Play, Plus, Search, Shuffle, User as UserIcon } from 'lucide-react';
+import { ExternalVideosSection } from '../components/ExternalVideosSection';
 import { MediaPoster } from '../components/MediaPoster';
 import { useToast } from '../components/Toast';
 import { useAudioPlayer } from '../context/AudioPlayerContext';
 import { useUploads } from '../context/UploadContext';
 import { apiFetch } from '../lib/api';
 import { formatBytes, formatDuration } from '../lib/format';
-import type { FileItem } from '../types/vyntra';
+import type { ExternalVideoItem, FileItem } from '../types/vyntra';
 
 interface MediaLibraryPageProps {
   mode: 'videos' | 'tv' | 'music' | 'photos';
   onPlayVideo: (item: FileItem, list?: FileItem[]) => void;
+  onPlayExternal?: (item: ExternalVideoItem, list?: ExternalVideoItem[]) => void;
+  updatedExternalItem?: ExternalVideoItem | null;
   onOpenPhotos: (items: FileItem[], index: number) => void;
 }
 
-export function MediaLibraryPage({ mode, onPlayVideo, onOpenPhotos }: MediaLibraryPageProps) {
+export function MediaLibraryPage({
+  mode,
+  onPlayVideo,
+  onPlayExternal,
+  updatedExternalItem,
+  onOpenPhotos,
+}: MediaLibraryPageProps) {
   const { notify } = useToast();
   const { playTrack, enqueue } = useAudioPlayer();
   const { revision } = useUploads();
@@ -22,6 +31,8 @@ export function MediaLibraryPage({ mode, onPlayVideo, onOpenPhotos }: MediaLibra
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState('');
   const [musicView, setMusicView] = useState<'tracks' | 'albums' | 'artists'>('tracks');
+  const [videoSource, setVideoSource] = useState<'all' | 'local' | 'youtube'>('all');
+  const [addExternalSignal, setAddExternalSignal] = useState(0);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -112,6 +123,42 @@ export function MediaLibraryPage({ mode, onPlayVideo, onOpenPhotos }: MediaLibra
           />
         </div>
 
+        {mode === 'videos' && (
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex rounded-lg border border-white/10 bg-[#11161F] p-1">
+              {(
+                [
+                  { id: 'all', label: 'All' },
+                  { id: 'local', label: 'Local' },
+                  { id: 'youtube', label: 'YouTube' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setVideoSource(tab.id)}
+                  className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                    videoSource === tab.id ? 'bg-white/10 text-white' : 'text-slate-400 hover:text-slate-100'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                if (videoSource === 'local') setVideoSource('all');
+                setAddExternalSignal((n) => n + 1);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#0284C7] px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#0EA5E9]"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Add YouTube
+            </button>
+          </div>
+        )}
+
         {mode === 'music' && (
           <div className="flex items-center gap-2">
             <div className="flex rounded-lg border border-white/10 bg-[#11161F] p-1">
@@ -145,7 +192,85 @@ export function MediaLibraryPage({ mode, onPlayVideo, onOpenPhotos }: MediaLibra
         )}
       </div>
 
-      {loading ? (
+      {mode === 'videos' ? (
+        <div className="space-y-8">
+          {videoSource !== 'youtube' && (
+            <section className="space-y-4">
+              {videoSource === 'all' && (
+                <div className="flex items-center gap-2">
+                  <Film className="h-5 w-5 text-[#38BDF8]" />
+                  <h3 className="text-base font-semibold text-slate-100">Local Videos</h3>
+                  <span className="rounded bg-white/[0.06] px-2 py-0.5 text-xs text-slate-400 tabular-nums">
+                    {items.length}
+                  </span>
+                </div>
+              )}
+
+              {loading ? (
+                <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
+                  {[1, 2, 3, 4].map((n) => (
+                    <div key={n} className="skeleton aspect-video rounded-lg" />
+                  ))}
+                </div>
+              ) : items.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-white/15 bg-[#11161F]/50 px-6 py-10 text-center text-sm text-slate-400">
+                  {emptyLabel}
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
+                  {items.map((item) => (
+                    <div key={item.id} className="group flex flex-col">
+                      <button type="button" onClick={() => onPlayVideo(item, items)} className="relative text-left">
+                        <MediaPoster
+                          fileId={item.id}
+                          category={item.category}
+                          title={item.title || item.original_name}
+                          hasThumbnail={Boolean(item.thumbnail_key)}
+                        />
+                        <div className="absolute inset-0 flex items-center justify-center rounded-lg bg-black/0 transition-colors group-hover:bg-black/35">
+                          <Play className="h-9 w-9 fill-white text-white opacity-0 transition-opacity group-hover:opacity-100" />
+                        </div>
+                        {item.duration_seconds ? (
+                          <span className="absolute bottom-2 right-2 rounded bg-black/75 px-1.5 py-0.5 text-[11px] font-medium text-white tabular-nums">
+                            {formatDuration(item.duration_seconds)}
+                          </span>
+                        ) : null}
+                      </button>
+                      <div className="mt-2 flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-medium text-slate-100">{item.title || item.original_name}</p>
+                          <p className="text-xs text-slate-400 tabular-nums">
+                            {item.width && item.height ? `${item.width}×${item.height} · ` : ''}
+                            {formatBytes(item.size_bytes)}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => void toggleFavorite(item, e)}
+                          className="shrink-0 p-1 text-slate-500 hover:text-rose-400"
+                          aria-label="Toggle favorite"
+                        >
+                          <Heart className={`h-4 w-4 ${item.is_favorite ? 'fill-rose-400 text-rose-400' : ''}`} />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+
+          {videoSource !== 'local' && onPlayExternal && (
+            <ExternalVideosSection
+              query={query}
+              showHeading={videoSource === 'all'}
+              openAddSignal={addExternalSignal}
+              updatedItem={updatedExternalItem}
+              onPlayExternal={(item, list) => onPlayExternal(item, list)}
+            />
+          )}
+        </div>
+      ) : loading ? (
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
           {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
             <div key={n} className="skeleton aspect-video rounded-lg" />
@@ -154,46 +279,6 @@ export function MediaLibraryPage({ mode, onPlayVideo, onOpenPhotos }: MediaLibra
       ) : items.length === 0 ? (
         <div className="rounded-xl border border-dashed border-white/15 bg-[#11161F]/50 px-6 py-16 text-center text-sm text-slate-400">
           {emptyLabel}
-        </div>
-      ) : mode === 'videos' ? (
-        <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
-          {items.map((item) => (
-            <div key={item.id} className="group flex flex-col">
-              <button type="button" onClick={() => onPlayVideo(item, items)} className="relative text-left">
-                <MediaPoster
-                  fileId={item.id}
-                  category={item.category}
-                  title={item.title || item.original_name}
-                  hasThumbnail={Boolean(item.thumbnail_key)}
-                />
-                <div className="absolute inset-0 flex items-center justify-center rounded-lg bg-black/0 transition-colors group-hover:bg-black/35">
-                  <Play className="h-9 w-9 text-white opacity-0 transition-opacity group-hover:opacity-100 fill-white" />
-                </div>
-                {item.duration_seconds ? (
-                  <span className="absolute bottom-2 right-2 rounded bg-black/75 px-1.5 py-0.5 text-[11px] font-medium text-white tabular-nums">
-                    {formatDuration(item.duration_seconds)}
-                  </span>
-                ) : null}
-              </button>
-              <div className="mt-2 flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-medium text-slate-100">{item.title || item.original_name}</p>
-                  <p className="text-xs text-slate-400 tabular-nums">
-                    {item.width && item.height ? `${item.width}×${item.height} · ` : ''}
-                    {formatBytes(item.size_bytes)}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={(e) => void toggleFavorite(item, e)}
-                  className="shrink-0 p-1 text-slate-500 hover:text-rose-400"
-                  aria-label="Toggle favorite"
-                >
-                  <Heart className={`h-4 w-4 ${item.is_favorite ? 'fill-rose-400 text-rose-400' : ''}`} />
-                </button>
-              </div>
-            </div>
-          ))}
         </div>
       ) : mode === 'tv' ? (
         <div className="space-y-8">
